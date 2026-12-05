@@ -1,0 +1,12 @@
+@import "tailwindcss";
+
+@source "../app/**/*.{js,ts,jsx,tsx,mdx}";
+@source "../components/**/*.{js,ts,jsx,tsx,mdx}";
+
+body {
+  margin: 0;
+  padding: 0;
+  background-color: #F3FAF0;
+  color: #1e293b;
+  font-family: system-ui, -apple-system, sans-serif;
+}

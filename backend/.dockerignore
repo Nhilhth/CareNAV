@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+secret.txt
+*.pem
+*.key
+.git
+__pycache__/
+*.pyc
+.venv/
+venv/
