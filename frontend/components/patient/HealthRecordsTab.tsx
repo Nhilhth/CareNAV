@@ -45,7 +45,7 @@ export default function HealthRecordsTab() {
   };
 
   return (
-    <div className="bg-white rounded-2xl p-6 border border-[#8FD7D2]/40 shadow-sm space-y-6">
+    <div className="bg-white rounded-2xl p-4 sm:p-6 border border-[#8FD7D2]/40 shadow-sm space-y-6">
       <TabHeader
         icon="📁"
         title="Hồ sơ sức khỏe cá nhân"
@@ -165,7 +165,6 @@ export default function HealthRecordsTab() {
                         ) : (
                           detail.prescriptions.map((rx) => (
                             <div key={rx.prescription_id} className="overflow-x-auto">
-                              <p className="text-[10px] text-slate-400 font-mono mb-1">prescription_id: {rx.prescription_id}</p>
                               <table className="w-full border border-[#DDF0E1]">
                                 <thead className="bg-[#F3FAF0] text-slate-600">
                                   <tr>
@@ -193,7 +192,6 @@ export default function HealthRecordsTab() {
                           ))
                         )}
                       </section>
-                      <p className="text-[10px] text-slate-400 font-mono">encounter_id: {detail.encounter_id}</p>
                     </>
                   )}
                 </div>

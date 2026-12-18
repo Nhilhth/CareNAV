@@ -82,6 +82,79 @@ export interface PasswordChangeResult {
   must_change_password: boolean;
 }
 
+export type VerifyChannel = 'EMAIL' | 'SMS';
+
+// POST /auth/register
+export interface RegisterBody {
+  full_name: string;
+  email?: string;
+  phone?: string;
+  password: string;
+  dob?: ISODate;
+  gender?: Gender;
+}
+export interface RegisterResult {
+  user_id: UUID;
+  full_name: string;
+  email: string | null; // đã che, vd n***@gmail.com
+  phone: string | null; // đã che, vd 09****1234
+  role: 'PATIENT';
+  account_status: AccountStatus;
+  verification_channels: VerifyChannel[];
+  verification_expires_at: ISODateTime;
+  created_at: ISODateTime;
+}
+
+// POST /auth/verify
+export interface VerifyResult {
+  user_id: UUID;
+  account_status: AccountStatus;
+  verified_channel: VerifyChannel;
+  verified_at: ISODateTime;
+}
+
+// POST /auth/login
+export interface AuthUser {
+  user_id: UUID;
+  full_name: string;
+  role: Role;
+  facility: FacilityRef | null;
+  must_change_password: boolean;
+}
+export interface LoginResult {
+  mfa_required: boolean;
+  access_token: string | null;
+  refresh_token: string | null;
+  token_type: 'Bearer';
+  expires_in: number | null;
+  mfa_token: string | null;
+  user: AuthUser;
+}
+
+// POST /auth/refresh
+export interface RefreshResult {
+  access_token: string;
+  refresh_token: string;
+  token_type: 'Bearer';
+  expires_in: number;
+}
+
+// POST /auth/password/forgot (202) · POST /auth/password/reset
+export interface ForgotPasswordResult {
+  code_expires_in: number;
+}
+export interface ResetPasswordResult {
+  password_changed_at: ISODateTime;
+}
+
+// Phiên đăng nhập lưu phía trình duyệt
+export interface AuthSession {
+  access_token: string;
+  refresh_token: string;
+  expires_at: number; // epoch ms
+  user: AuthUser;
+}
+
 /* ===================== Đồng ý & dữ liệu cá nhân ===================== */
 export type ConsentPurpose = 'PERSONAL_DATA' | 'LOCATION' | 'AI_CHAT_DATA';
 
@@ -587,6 +660,14 @@ export const ENCOUNTER_STATUS_LABEL: Record<EncounterStatus, string> = {
 
 export const GENDER_LABEL: Record<Gender, string> = { MALE: 'Nam', FEMALE: 'Nữ', OTHER: 'Khác' };
 
+export const ROLE_LABEL: Record<Role, string> = {
+  PATIENT: 'Bệnh nhân',
+  NURSE: 'Điều dưỡng',
+  DOCTOR: 'Bác sĩ',
+  PLANNER: 'Cán bộ KHTH',
+  ADMIN: 'Quản trị viên',
+};
+
 export const CONSENT_LABEL: Record<ConsentPurpose, { title: string; desc: string }> = {
   PERSONAL_DATA: {
     title: 'Xử lý thông tin cá nhân',
@@ -1076,7 +1157,7 @@ const db = {
   profile: {
     patient_id: 'pat-7f3c2a10',
     full_name: 'Võ Nguyễn Tường Vi',
-    dob: '2003-05-12',
+    dob: '2005-02-02',
     gender: 'FEMALE',
     cccd: '079303000000',
     phone: '0901234567',
@@ -1344,14 +1425,542 @@ function rankRecommendation(req: RecommendationRequest, weights: Weights, origin
  * NHÓM XÁC THỰC / TÀI KHOẢN
  * ===================================================================== */
 
+/* ---------- Tài khoản giả lập & phiên đăng nhập (dùng chung cho mọi vai trò) ----------
+ * - Bệnh nhân demo: 0901234567 hoặc tuongvi@example.com / MOCK_PASSWORD
+ * - Nhân sự (Điều dưỡng, Bác sĩ, KHTH, Quản trị): xem MOCK_STAFF_LOGINS, luôn bật MFA (FR-6.5)
+ *   → /auth/login trả mfa_required=true + mfa_token, sau đó gọi /auth/mfa/verify
+ * - Tài khoản QTV ban đầu có must_change_password=true → bắt buộc đổi mật khẩu lần đầu
+ * - Tài khoản đăng ký mới được lưu localStorage (carenav.mockAccounts) để reload không mất
+ * - Mã OTP / mã đặt lại mật khẩu / mã MFA giả lập luôn là MOCK_OTP
+ * - Sai mật khẩu LOGIN_MAX_FAILS lần liên tiếp → khóa tạm LOGIN_LOCK_MINUTES phút (403 ACCOUNT_LOCKED)
+ * Khi có backend: lưu token như cũ, thay thân hàm bằng fetch tới /api/v1/auth/... */
+export const MOCK_OTP = '123456';
+export const OTP_TTL_SECONDS = 300;
+export const LOGIN_MAX_FAILS = 5;
+export const LOGIN_LOCK_MINUTES = 15;
+const ACCESS_TTL_SECONDS = 3600;
+const SESSION_KEY = 'carenav.session';
+const ACCOUNTS_KEY = 'carenav.mockAccounts';
+const PENDING_KEY = 'carenav.pendingVerification';
+const SEED_STATE_KEY = 'carenav.mockSeedState';
+const MFA_TTL_SECONDS = 300;
+const MFA_MAX_FAILS = 5;
+
+interface MockAccount {
+  user_id: UUID;
+  full_name: string;
+  email: string | null;
+  phone: string | null;
+  password: string;
+  dob: ISODate | null;
+  gender: Gender | null;
+  account_status: AccountStatus;
+  created_at: ISODateTime;
+  otp_expires_at: number | null;
+  reset_expires_at: number | null;
+  failed_logins: number;
+  locked_until: number | null;
+  role: Role;
+  facility: FacilityRef | null;
+  mfa_enabled: boolean;
+  must_change_password: boolean;
+  seed?: boolean; // tài khoản có sẵn (bệnh nhân demo, nhân sự) — không xóa được
+}
+
+const hasStorage = () => typeof window !== 'undefined' && typeof window.localStorage !== 'undefined';
+
+const DEMO_ACCOUNT: MockAccount = {
+  user_id: db.me.user_id,
+  full_name: db.me.full_name,
+  email: db.me.email,
+  phone: db.me.phone,
+  password: MOCK_PASSWORD,
+  dob: db.profile.dob,
+  gender: db.profile.gender,
+  account_status: 'ACTIVE',
+  created_at: db.me.created_at,
+  otp_expires_at: null,
+  reset_expires_at: null,
+  failed_logins: 0,
+  locked_until: null,
+  role: 'PATIENT',
+  facility: null,
+  mfa_enabled: false,
+  must_change_password: false,
+  seed: true,
+};
+
+// Nhân sự giả lập — tài khoản do KHTH / Quản trị viên cấp, không tự đăng ký
+const STAFF_FACILITY: FacilityRef = { facility_id: FACILITIES[0].facility_id, name: FACILITIES[0].name };
+const STAFF_DOCTOR = DOCTORS.find((d) => d.facility_id === STAFF_FACILITY.facility_id) ?? DOCTORS[0];
+const staffSeed = (
+  user_id: string,
+  full_name: string,
+  email: string,
+  phone: string,
+  password: string,
+  role: Role,
+  facility: FacilityRef | null,
+  must_change_password = false,
+): MockAccount => ({
+  user_id,
+  full_name,
+  email,
+  phone,
+  password,
+  dob: null,
+  gender: null,
+  account_status: 'ACTIVE',
+  created_at: '2026-05-15T02:00:00.000Z',
+  otp_expires_at: null,
+  reset_expires_at: null,
+  failed_logins: 0,
+  locked_until: null,
+  role,
+  facility,
+  mfa_enabled: true,
+  must_change_password,
+  seed: true,
+});
+const STAFF_ACCOUNTS: MockAccount[] = [
+  staffSeed('usr-nurse-01', 'Nguyễn Thị Hạnh', 'dieuduong@carenav.vn', '0911000001', 'Staff@123', 'NURSE', STAFF_FACILITY),
+  staffSeed(STAFF_DOCTOR.staff_id, STAFF_DOCTOR.full_name, 'bacsi@carenav.vn', '0911000002', 'Staff@123', 'DOCTOR', STAFF_FACILITY),
+  staffSeed('usr-planner-01', 'Phạm Thu Trang', 'khth@carenav.vn', '0911000003', 'Staff@123', 'PLANNER', STAFF_FACILITY),
+  staffSeed('usr-admin-01', 'Quản trị hệ thống', 'admin@carenav.vn', '0911000004', 'Admin@123', 'ADMIN', null, true),
+];
+// Thông tin đăng nhập hiển thị sẵn trên màn hình đăng nhập (chỉ có ở bản mock)
+export const MOCK_DEMO_LOGINS: { role: Role; identifier: string; password: string }[] = [
+  { role: 'PATIENT', identifier: '0901234567', password: MOCK_PASSWORD },
+  ...STAFF_ACCOUNTS.map((a) => ({ role: a.role, identifier: a.email!, password: a.password })),
+];
+
+const ROLE_PERMISSIONS: Record<Role, string[]> = {
+  PATIENT: ['chat:use', 'appointments:read', 'appointments:write', 'health_records:read', 'feedback:write'],
+  NURSE: ['reception:write', 'queue:manage', 'vitals:write', 'encounters:read', 'shift_report:write'],
+  DOCTOR: ['schedule:read', 'encounters:read', 'encounters:write', 'orders:write', 'prescriptions:write'],
+  PLANNER: ['staff:manage', 'catalog:manage', 'facility:manage', 'shifts:manage', 'reports:read', 'feedback:read'],
+  ADMIN: ['accounts:manage', 'hospitals:manage', 'audit:read', 'settings:manage'],
+};
+
+// Trạng thái thay đổi được của tài khoản có sẵn (mật khẩu, khóa tạm...) → lưu localStorage
+let seedStateLoaded = false;
+function seedAccounts(): MockAccount[] {
+  const seeds = [DEMO_ACCOUNT, ...STAFF_ACCOUNTS];
+  if (!seedStateLoaded && hasStorage()) {
+    seedStateLoaded = true;
+    try {
+      const st = JSON.parse(localStorage.getItem(SEED_STATE_KEY) || '{}') as Record<string, Partial<MockAccount>>;
+      seeds.forEach((a) => Object.assign(a, st[a.user_id] ?? {}));
+    } catch {
+      /* bỏ qua */
+    }
+  }
+  return seeds;
+}
+function saveSeedState() {
+  if (!hasStorage()) return;
+  const st: Record<string, Partial<MockAccount>> = {};
+  seedAccounts().forEach((a) => {
+    st[a.user_id] = { password: a.password, must_change_password: a.must_change_password, failed_logins: a.failed_logins, locked_until: a.locked_until, reset_expires_at: a.reset_expires_at };
+  });
+  try {
+    localStorage.setItem(SEED_STATE_KEY, JSON.stringify(st));
+  } catch {
+    /* bỏ qua */
+  }
+}
+const DEMO_SNAPSHOT = { me: clone(db.me) };
+let registered: MockAccount[] | null = null;
+
+function loadAccounts(): MockAccount[] {
+  if (registered) return registered;
+  registered = [];
+  if (hasStorage()) {
+    try {
+      registered = JSON.parse(localStorage.getItem(ACCOUNTS_KEY) || '[]');
+    } catch {
+      registered = [];
+    }
+  }
+  return registered!;
+}
+function saveAccounts() {
+  if (!hasStorage()) return;
+  try {
+    localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(loadAccounts()));
+  } catch {
+    /* bỏ qua khi trình duyệt chặn storage */
+  }
+}
+const allAccounts = () => [...seedAccounts(), ...loadAccounts()];
+// SĐT: bỏ khoảng trắng, dấu chấm, gạch nối; email: chỉ trim + chữ thường
+const normalizeId = (s: string) => (s.includes('@') ? s.trim().toLowerCase() : s.replace(/[\s.-]/g, ''));
+const isEmail = (s: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s.trim());
+const isPhone = (s: string) => /^0\d{9}$/.test(s.replace(/[\s.-]/g, ''));
+function findAccount(identifier: string) {
+  const id = normalizeId(identifier);
+  return allAccounts().find((a) => (a.phone && normalizeId(a.phone) === id) || (a.email && normalizeId(a.email) === id));
+}
+const persist = (a: MockAccount) => {
+  if (a.seed) saveSeedState();
+  else saveAccounts();
+};
+const maskEmail = (e: string | null) => (e ? e.replace(/^(.)[^@]*(@.*)$/, '$1***$2') : null);
+const maskPhone = (p: string | null) => (p ? `${p.slice(0, 2)}****${p.slice(-4)}` : null);
+
+// Chính sách mật khẩu (dùng chung cho đăng ký, đổi & đặt lại mật khẩu)
+export function passwordIssues(pw: string) {
+  return {
+    length: pw.length >= 8,
+    upper: /[A-Z]/.test(pw),
+    digit: /\d/.test(pw),
+    special: /[^A-Za-z0-9]/.test(pw),
+  };
+}
+const isWeak = (pw: string) => Object.values(passwordIssues(pw)).some((v) => !v);
+
+// Đưa dữ liệu tài khoản đang đăng nhập vào GET /me, GET /me/profile, lịch hẹn...
+// Dữ liệu của người dùng trước được cất lại để chuyển tài khoản qua lại không bị lẫn
+const userData = new Map<string, { me: Me; profile: PatientProfile; appointments: typeof db.appointments }>();
+function applyAccount(a: MockAccount) {
+  db.password = a.password;
+  if (db.me.user_id === a.user_id) {
+    db.me.must_change_password = a.must_change_password;
+    return;
+  }
+  userData.set(db.me.user_id, { me: db.me, profile: db.profile, appointments: db.appointments });
+  db.chats.clear();
+  const saved = userData.get(a.user_id);
+  if (saved) {
+    db.me = saved.me;
+    db.profile = saved.profile;
+    db.appointments = saved.appointments;
+    return;
+  }
+  db.me = {
+    ...clone(DEMO_SNAPSHOT.me),
+    user_id: a.user_id,
+    full_name: a.full_name,
+    email: a.email,
+    phone: a.phone,
+    role: a.role,
+    facility: a.facility,
+    permissions: ROLE_PERMISSIONS[a.role],
+    mfa_enabled: a.mfa_enabled,
+    must_change_password: a.must_change_password,
+    created_at: a.created_at,
+  };
+  db.profile = {
+    patient_id: `pat-${a.user_id.slice(0, 8)}`,
+    full_name: a.full_name,
+    dob: a.dob ?? '',
+    gender: a.gender ?? 'OTHER',
+    cccd: null,
+    phone: a.phone ?? '',
+    email: a.email,
+    address: '',
+    emergency_contact: { name: '', phone: '', relationship: '' },
+    guardian: null,
+    insurance: { card_number: null, registered_facility: null, expires_on: null },
+    created_at: a.created_at,
+    updated_at: a.created_at,
+  };
+  db.appointments = [];
+}
+// Tài khoản mới chưa có lượt khám nào → hồ sơ sức khỏe trống
+const isDemoUser = () => db.me.user_id === DEMO_ACCOUNT.user_id;
+
+function readSession(): AuthSession | null {
+  if (!hasStorage()) return null;
+  try {
+    const raw = localStorage.getItem(SESSION_KEY) ?? sessionStorage.getItem(SESSION_KEY);
+    return raw ? (JSON.parse(raw) as AuthSession) : null;
+  } catch {
+    return null;
+  }
+}
+function writeSession(s: AuthSession, remember: boolean) {
+  if (!hasStorage()) return;
+  clearSession();
+  (remember ? localStorage : sessionStorage).setItem(SESSION_KEY, JSON.stringify(s));
+}
+function updateSessionUser(patch: Partial<AuthUser>) {
+  if (!hasStorage()) return;
+  const inLocal = localStorage.getItem(SESSION_KEY) !== null;
+  const s = readSession();
+  if (s) (inLocal ? localStorage : sessionStorage).setItem(SESSION_KEY, JSON.stringify({ ...s, user: { ...s.user, ...patch } }));
+}
+function clearSession() {
+  if (!hasStorage()) return;
+  localStorage.removeItem(SESSION_KEY);
+  sessionStorage.removeItem(SESSION_KEY);
+}
+
+// Phiên hiện tại (null nếu chưa đăng nhập hoặc refresh token đã bị thu hồi)
+export function getSession(): AuthSession | null {
+  const s = readSession();
+  if (!s) return null;
+  const acc = allAccounts().find((a) => a.user_id === s.user.user_id);
+  if (!acc || acc.account_status !== 'ACTIVE') {
+    clearSession();
+    return null;
+  }
+  applyAccount(acc);
+  return s;
+}
+export const isLoggedIn = () => getSession() !== null;
+
+// Tài khoản vừa đăng ký nhưng chưa nhập OTP (để quay lại bước xác minh)
+export function getPendingVerification(): { user_id: UUID; identifier: string; channels: VerifyChannel[] } | null {
+  if (!hasStorage()) return null;
+  try {
+    return JSON.parse(localStorage.getItem(PENDING_KEY) || 'null');
+  } catch {
+    return null;
+  }
+}
+function setPendingVerification(v: { user_id: UUID; identifier: string; channels: VerifyChannel[] } | null) {
+  if (!hasStorage()) return;
+  if (v) localStorage.setItem(PENDING_KEY, JSON.stringify(v));
+  else localStorage.removeItem(PENDING_KEY);
+}
+
+const token = (prefix: string) => `${prefix}.${uuid().replace(/-/g, '')}`;
+
+// POST /auth/register (201)
+export function register(body: RegisterBody) {
+  const full_name = body.full_name?.trim() ?? '';
+  const email = body.email?.trim() || null;
+  const phone = body.phone?.replace(/[\s.-]/g, '') || null;
+  if (!full_name) return failAsync(400, 'VALIDATION_ERROR', 'Vui lòng nhập họ và tên', [{ field: 'full_name', issue: 'MISSING_REQUIRED' }]);
+  if (!email && !phone) {
+    return failAsync(400, 'VALIDATION_ERROR', 'Cần ít nhất email hoặc số điện thoại để xác minh', [{ field: 'phone', issue: 'MISSING_REQUIRED' }]);
+  }
+  if (phone && !isPhone(phone)) return failAsync(400, 'VALIDATION_ERROR', 'Số điện thoại gồm 10 chữ số, bắt đầu bằng 0', [{ field: 'phone', issue: 'INVALID_FORMAT' }]);
+  if (email && !isEmail(email)) return failAsync(400, 'VALIDATION_ERROR', 'Email không hợp lệ', [{ field: 'email', issue: 'INVALID_FORMAT' }]);
+  if (!body.password) return failAsync(400, 'VALIDATION_ERROR', 'Vui lòng nhập mật khẩu', [{ field: 'password', issue: 'MISSING_REQUIRED' }]);
+  if (isWeak(body.password)) {
+    return failAsync(400, 'VALIDATION_ERROR', 'Mật khẩu cần ≥ 8 ký tự, có chữ hoa, chữ số và ký tự đặc biệt', [{ field: 'password', issue: 'TOO_WEAK' }]);
+  }
+  if (body.dob && (Number.isNaN(Date.parse(body.dob)) || body.dob > todayVN())) {
+    return failAsync(400, 'VALIDATION_ERROR', 'Ngày sinh không hợp lệ', [{ field: 'dob', issue: 'OUT_OF_RANGE' }]);
+  }
+  const dupField = phone && findAccount(phone) ? 'phone' : email && findAccount(email) ? 'email' : null;
+  if (dupField) {
+    return failAsync(409, 'ACCOUNT_ALREADY_EXISTS', dupField === 'phone' ? 'Số điện thoại đã được đăng ký' : 'Email đã được đăng ký', [
+      { field: dupField, issue: 'ALREADY_REGISTERED' },
+    ]);
+  }
+  const acc: MockAccount = {
+    user_id: uuid(),
+    full_name,
+    email,
+    phone,
+    password: body.password,
+    dob: body.dob || null,
+    gender: body.gender ?? null,
+    account_status: 'PENDING_VERIFICATION',
+    created_at: nowIso(),
+    otp_expires_at: Date.now() + OTP_TTL_SECONDS * 1000,
+    reset_expires_at: null,
+    failed_logins: 0,
+    locked_until: null,
+    role: 'PATIENT',
+    facility: null,
+    mfa_enabled: false,
+    must_change_password: false,
+  };
+  loadAccounts().push(acc);
+  saveAccounts();
+  const channels: VerifyChannel[] = [...(phone ? (['SMS'] as const) : []), ...(email ? (['EMAIL'] as const) : [])];
+  setPendingVerification({ user_id: acc.user_id, identifier: phone ?? email!, channels });
+  return ok<RegisterResult>(
+    {
+      user_id: acc.user_id,
+      full_name,
+      email: maskEmail(email),
+      phone: maskPhone(phone),
+      role: 'PATIENT',
+      account_status: 'PENDING_VERIFICATION',
+      verification_channels: channels,
+      verification_expires_at: new Date(acc.otp_expires_at!).toISOString(),
+      created_at: acc.created_at,
+    },
+    'Verification code sent',
+  );
+}
+
+// POST /auth/verify
+export function verifyAccount(body: { user_id: UUID; channel: VerifyChannel; code: string }) {
+  if (!body.user_id) return failAsync(400, 'VALIDATION_ERROR', 'Thiếu mã tài khoản', [{ field: 'user_id', issue: 'MISSING_REQUIRED' }]);
+  if (!/^\d{6}$/.test(body.code ?? '')) return failAsync(400, 'VALIDATION_ERROR', 'Mã xác minh gồm 6 chữ số', [{ field: 'code', issue: 'INVALID_FORMAT' }]);
+  const acc = loadAccounts().find((a) => a.user_id === body.user_id);
+  if (!acc) return failAsync(404, 'NOT_FOUND', 'Không tìm thấy tài khoản');
+  if (acc.account_status === 'ACTIVE') {
+    setPendingVerification(null);
+    return ok<VerifyResult>({ user_id: acc.user_id, account_status: 'ACTIVE', verified_channel: body.channel, verified_at: nowIso() }, 'Account verified');
+  }
+  if (body.code !== MOCK_OTP || !acc.otp_expires_at || acc.otp_expires_at < Date.now()) {
+    return failAsync(422, 'INVALID_OR_EXPIRED_CODE', 'Mã xác minh không đúng hoặc đã hết hạn');
+  }
+  acc.account_status = 'ACTIVE';
+  acc.otp_expires_at = null;
+  saveAccounts();
+  setPendingVerification(null);
+  return ok<VerifyResult>({ user_id: acc.user_id, account_status: 'ACTIVE', verified_channel: body.channel, verified_at: nowIso() }, 'Account verified');
+}
+
+// Gửi lại mã OTP — CHƯA có trong danh sách API, đề xuất bổ sung POST /auth/verify/resend
+export function resendVerification(body: { user_id: UUID; channel: VerifyChannel }) {
+  const acc = loadAccounts().find((a) => a.user_id === body.user_id);
+  if (!acc) return failAsync(404, 'NOT_FOUND', 'Không tìm thấy tài khoản');
+  acc.otp_expires_at = Date.now() + OTP_TTL_SECONDS * 1000;
+  saveAccounts();
+  return ok({ verification_expires_at: new Date(acc.otp_expires_at).toISOString() }, 'Verification code sent');
+}
+
+// POST /auth/login
+export function login(body: { identifier: string; password: string }, remember = true) {
+  const identifier = body.identifier?.trim() ?? '';
+  if (!identifier) return failAsync(400, 'VALIDATION_ERROR', 'Vui lòng nhập email hoặc số điện thoại', [{ field: 'identifier', issue: 'MISSING_REQUIRED' }]);
+  if (!isEmail(identifier) && !isPhone(identifier)) {
+    return failAsync(400, 'VALIDATION_ERROR', 'Email hoặc số điện thoại không hợp lệ', [{ field: 'identifier', issue: 'INVALID_FORMAT' }]);
+  }
+  if (!body.password) return failAsync(400, 'VALIDATION_ERROR', 'Vui lòng nhập mật khẩu', [{ field: 'password', issue: 'MISSING_REQUIRED' }]);
+  const acc = findAccount(identifier);
+  // Không tiết lộ tài khoản có tồn tại hay không → luôn trả cùng một lỗi
+  if (!acc) return failAsync(401, 'INVALID_CREDENTIALS', 'Tài khoản hoặc mật khẩu không đúng');
+  if (acc.locked_until && acc.locked_until > Date.now()) {
+    const mins = Math.ceil((acc.locked_until - Date.now()) / 60000);
+    return failAsync(403, 'ACCOUNT_LOCKED', `Tài khoản tạm khóa do đăng nhập sai nhiều lần, thử lại sau ${mins} phút`, [{ field: 'identifier', issue: 'LOCKED' }]);
+  }
+  if (body.password !== acc.password) {
+    acc.failed_logins += 1;
+    if (acc.failed_logins >= LOGIN_MAX_FAILS) {
+      acc.failed_logins = 0;
+      acc.locked_until = Date.now() + LOGIN_LOCK_MINUTES * 60000;
+      persist(acc);
+      return failAsync(403, 'ACCOUNT_LOCKED', `Sai mật khẩu ${LOGIN_MAX_FAILS} lần, tài khoản bị khóa tạm ${LOGIN_LOCK_MINUTES} phút`, [{ field: 'identifier', issue: 'LOCKED' }]);
+    }
+    persist(acc);
+    return failAsync(401, 'INVALID_CREDENTIALS', `Tài khoản hoặc mật khẩu không đúng (còn ${LOGIN_MAX_FAILS - acc.failed_logins} lần thử)`);
+  }
+  if (acc.account_status === 'PENDING_VERIFICATION') {
+    return failAsync(403, 'ACCOUNT_LOCKED', 'Tài khoản chưa được xác minh', [{ field: 'identifier', issue: 'NOT_VERIFIED' }]);
+  }
+  if (acc.account_status !== 'ACTIVE') {
+    return failAsync(403, 'ACCOUNT_LOCKED', 'Tài khoản đã bị khóa hoặc vô hiệu hóa', [{ field: 'identifier', issue: 'DEACTIVATED' }]);
+  }
+  acc.failed_logins = 0;
+  acc.locked_until = null;
+  persist(acc);
+  const user = authUserOf(acc);
+  // Nhân sự y tế, KHTH, quản trị: chưa cấp token, yêu cầu bước xác thực thứ hai
+  if (acc.mfa_enabled) {
+    const mfa_token = token('mfa');
+    mfaChallenges.set(mfa_token, { user_id: acc.user_id, expires_at: Date.now() + MFA_TTL_SECONDS * 1000, fails: 0, remember });
+    return ok<LoginResult>(
+      { mfa_required: true, access_token: null, refresh_token: null, token_type: 'Bearer', expires_in: null, mfa_token, user },
+      'MFA required',
+    );
+  }
+  return ok<LoginResult>({ mfa_required: false, ...issueSession(acc, remember), mfa_token: null, user }, 'Login successful');
+}
+
+const mfaChallenges = new Map<string, { user_id: UUID; expires_at: number; fails: number; remember: boolean }>();
+const authUserOf = (a: MockAccount): AuthUser => ({
+  user_id: a.user_id,
+  full_name: a.full_name,
+  role: a.role,
+  facility: a.facility,
+  must_change_password: a.must_change_password,
+});
+function issueSession(acc: MockAccount, remember: boolean) {
+  applyAccount(acc);
+  const access_token = token('at');
+  const refresh_token = token('rt');
+  writeSession({ access_token, refresh_token, expires_at: Date.now() + ACCESS_TTL_SECONDS * 1000, user: authUserOf(acc) }, remember);
+  return { access_token, refresh_token, token_type: 'Bearer' as const, expires_in: ACCESS_TTL_SECONDS };
+}
+
+// POST /auth/mfa/verify
+export function verifyMfa(body: { mfa_token: string; code: string }) {
+  if (!body.mfa_token) return failAsync(400, 'VALIDATION_ERROR', 'Thiếu mfa_token', [{ field: 'mfa_token', issue: 'MISSING_REQUIRED' }]);
+  if (!/^\d{6}$/.test(body.code ?? '')) return failAsync(400, 'VALIDATION_ERROR', 'Mã xác thực gồm 6 chữ số', [{ field: 'code', issue: 'INVALID_FORMAT' }]);
+  const ch = mfaChallenges.get(body.mfa_token);
+  if (!ch || ch.expires_at < Date.now()) {
+    mfaChallenges.delete(body.mfa_token);
+    return failAsync(401, 'MFA_INVALID', 'Phiên xác thực đã hết hạn, vui lòng đăng nhập lại');
+  }
+  if (ch.fails >= MFA_MAX_FAILS) {
+    mfaChallenges.delete(body.mfa_token);
+    return failAsync(429, 'RATE_LIMITED', 'Nhập sai mã quá nhiều lần, vui lòng đăng nhập lại', [{ field: 'retry_after_seconds', issue: '60' }]);
+  }
+  if (body.code !== MOCK_OTP) {
+    ch.fails += 1;
+    return failAsync(401, 'MFA_INVALID', `Mã xác thực không đúng (còn ${MFA_MAX_FAILS - ch.fails} lần thử)`);
+  }
+  mfaChallenges.delete(body.mfa_token);
+  const acc = allAccounts().find((a) => a.user_id === ch.user_id)!;
+  const tokens = issueSession(acc, ch.remember);
+  return ok({ ...tokens, user: authUserOf(acc) }, 'Login successful');
+}
+
+// POST /auth/refresh
+export function refreshToken(body: { refresh_token: string }) {
+  const s = readSession();
+  if (!body.refresh_token) return failAsync(400, 'VALIDATION_ERROR', 'Thiếu refresh token', [{ field: 'refresh_token', issue: 'MISSING_REQUIRED' }]);
+  if (!s || s.refresh_token !== body.refresh_token) return failAsync(401, 'UNAUTHORIZED', 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại');
+  const next = { ...s, access_token: token('at'), refresh_token: token('rt'), expires_at: Date.now() + ACCESS_TTL_SECONDS * 1000 };
+  writeSession(next, localStorage.getItem(SESSION_KEY) !== null);
+  return ok<RefreshResult>({ access_token: next.access_token, refresh_token: next.refresh_token, token_type: 'Bearer', expires_in: ACCESS_TTL_SECONDS }, 'Token refreshed');
+}
+
+// POST /auth/password/forgot (202) — luôn trả cùng một phản hồi để tránh dò tài khoản
+export function forgotPassword(body: { identifier: string }) {
+  const identifier = body.identifier?.trim() ?? '';
+  if (!identifier) return failAsync(400, 'VALIDATION_ERROR', 'Vui lòng nhập email hoặc số điện thoại', [{ field: 'identifier', issue: 'MISSING_REQUIRED' }]);
+  if (!isEmail(identifier) && !isPhone(identifier)) {
+    return failAsync(400, 'VALIDATION_ERROR', 'Email hoặc số điện thoại không hợp lệ', [{ field: 'identifier', issue: 'INVALID_FORMAT' }]);
+  }
+  const acc = findAccount(identifier);
+  if (acc && acc.account_status === 'ACTIVE') {
+    acc.reset_expires_at = Date.now() + OTP_TTL_SECONDS * 1000;
+    persist(acc);
+  }
+  return ok<ForgotPasswordResult>({ code_expires_in: OTP_TTL_SECONDS }, 'If the account exists, a reset code has been sent');
+}
+
+// POST /auth/password/reset
+export function resetPassword(body: { identifier: string; code: string; new_password: string }) {
+  if (!body.code) return failAsync(400, 'VALIDATION_ERROR', 'Vui lòng nhập mã đặt lại', [{ field: 'code', issue: 'MISSING_REQUIRED' }]);
+  if (isWeak(body.new_password ?? '')) {
+    return failAsync(400, 'VALIDATION_ERROR', 'Mật khẩu mới cần ≥ 8 ký tự, có chữ hoa, chữ số và ký tự đặc biệt', [{ field: 'new_password', issue: 'TOO_WEAK' }]);
+  }
+  const acc = findAccount(body.identifier ?? '');
+  if (!acc || body.code !== MOCK_OTP || !acc.reset_expires_at || acc.reset_expires_at < Date.now()) {
+    return failAsync(422, 'INVALID_OR_EXPIRED_CODE', 'Mã đặt lại không đúng hoặc đã hết hạn');
+  }
+  acc.password = body.new_password;
+  if (acc.user_id === db.me.user_id) db.password = body.new_password;
+  acc.reset_expires_at = null;
+  acc.failed_logins = 0;
+  acc.locked_until = null;
+  persist(acc);
+  clearSession(); // mọi phiên cũ bị thu hồi
+  return ok<ResetPasswordResult>({ password_changed_at: nowIso() }, 'Password reset');
+}
+
 // GET /me
 export function getMe() {
+  if (hasStorage() && !getSession()) return failAsync(401, 'UNAUTHORIZED', 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại');
   return ok(db.me);
 }
 
-// POST /auth/logout → 204 No Content
+// POST /auth/logout → 204 No Content (thu hồi refresh token, xóa phiên phía trình duyệt)
 export async function logout(_refresh_token?: string): Promise<null> {
   await sleep(MOCK_CONFIG.latencyMs);
+  clearSession();
   return null;
 }
 
@@ -1366,7 +1975,14 @@ export function changePassword(body: { current_password: string; new_password: s
   }
   if (body.current_password !== db.password) return failAsync(422, 'INVALID_CURRENT_PASSWORD', 'Mật khẩu hiện tại không đúng');
   db.password = body.new_password;
+  const acc = allAccounts().find((a) => a.user_id === db.me.user_id);
+  if (acc) {
+    acc.password = body.new_password;
+    acc.must_change_password = false;
+    persist(acc);
+  }
   db.me.must_change_password = false;
+  updateSessionUser({ must_change_password: false });
   return ok<PasswordChangeResult>({ password_changed_at: nowIso(), must_change_password: false }, 'Password changed');
 }
 
@@ -1612,7 +2228,7 @@ export function cancelAppointment(id: string, body: { reason?: string } = {}) {
 
 // GET /me/health-records
 export function getHealthRecords(q: PageQuery & { from?: string; to?: string } = {}) {
-  const rows: HealthRecordItem[] = HEALTH_RECORDS.filter((r) => (!q.from || r.visit_date >= q.from) && (!q.to || r.visit_date <= q.to)).map((r) => ({
+  const rows: HealthRecordItem[] = (isDemoUser() ? HEALTH_RECORDS : []).filter((r) => (!q.from || r.visit_date >= q.from) && (!q.to || r.visit_date <= q.to)).map((r) => ({
     encounter_id: r.encounter_id,
     visit_date: r.visit_date,
     facility: r.facility,

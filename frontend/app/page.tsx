@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import PatientSidebar, { PatientTab } from '@/components/patient/PatientSidebar';
 
+import AuthScreen from '@/components/patient/AuthScreen';
 import HomeTab from '@/components/patient/HomeTab';
 import ChatAITab from '@/components/patient/ChatAITab';
 import FacilitiesTab from '@/components/patient/FacilitiesTab';
@@ -11,26 +12,104 @@ import AppointmentsTab from '@/components/patient/AppointmentsTab';
 import HealthRecordsTab from '@/components/patient/HealthRecordsTab';
 import FeedbackTab from '@/components/patient/FeedbackTab';
 import ProfileTab from '@/components/patient/ProfileTab';
+import { ROLE_LABEL, getSession, logout } from '@/components/patient/constants';
+import type { AuthUser, Role } from '@/components/patient/constants';
+
+const EMPTY_PROFILE = { fullName: '', phone: '', bhyt: '', address: '' };
+
+// Chức năng của từng vai trò nhân sự (theo use case trong báo cáo) — cổng riêng sẽ làm sau
+const STAFF_FEATURES: Record<Exclude<Role, 'PATIENT'>, string[]> = {
+  NURSE: ['Tiếp nhận & check-in QR', 'Tạo hồ sơ bệnh nhân vãng lai', 'Phân luồng & điều phối phòng khám', 'Hàng đợi & gọi số', 'Đo sinh hiệu ban đầu', 'Thống kê & bàn giao ca'],
+  DOCTOR: ['Lịch trực & danh sách chờ', 'Tra cứu hồ sơ, sinh hiệu, tóm tắt AI', 'Khám lâm sàng & chẩn đoán', 'Chỉ định cận lâm sàng', 'Kê đơn thuốc điện tử', 'Kết thúc lượt khám'],
+  PLANNER: ['Quản lý nhân sự y tế', 'Danh mục chuyên khoa, phòng khám, dịch vụ', 'Thông tin cơ sở & công suất', 'Ca trực, khung giờ, lịch nghỉ', 'Dashboard giám sát vận hành', 'Báo cáo định kỳ & đánh giá hài lòng'],
+  ADMIN: ['Tài khoản quản trị & KHTH', 'Bệnh viện tham gia hệ thống', 'Nhật ký hoạt động & kiểm toán', 'Cấu hình tham số vận hành'],
+};
+
+function StaffPortalPlaceholder({ user, onLogout }: { user: AuthUser; onLogout: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const role = user.role as Exclude<Role, 'PATIENT'>;
+  return (
+    <div className="min-h-screen bg-[#F3FAF0] p-4 sm:p-8">
+      <div className="max-w-5xl mx-auto space-y-6">
+        <header className="bg-white rounded-2xl border border-[#DDF0E1] shadow-sm p-5 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <p className="text-xs font-bold text-[#33B4AA] uppercase tracking-wide">CareNAV · {ROLE_LABEL[user.role]}</p>
+            <h1 className="text-xl font-bold text-[#1e4a3b]">Xin chào, {user.full_name}</h1>
+            {user.facility && <p className="text-xs text-slate-500">{user.facility.name}</p>}
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await logout();
+              } finally {
+                onLogout();
+              }
+            }}
+            className="px-4 py-2 rounded-lg border border-red-200 text-red-600 text-sm font-semibold hover:bg-red-50 disabled:opacity-50"
+          >
+            {busy ? 'Đang đăng xuất...' : 'Đăng xuất'}
+          </button>
+        </header>
+        <section className="bg-white rounded-2xl border border-[#DDF0E1] shadow-sm p-5">
+          <h2 className="text-sm font-bold text-[#1e4a3b] mb-1">Cổng {ROLE_LABEL[user.role]} đang được phát triển</h2>
+          <p className="text-xs text-slate-500 mb-4">Đăng nhập & phân quyền đã hoạt động. Các chức năng dưới đây sẽ có ở bản tiếp theo.</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {STAFF_FEATURES[role].map((f) => (
+              <div key={f} className="p-4 rounded-xl border border-dashed border-[#8FD7D2] bg-[#F3FBEF] text-sm text-[#1e4a3b] font-semibold">
+                {f}
+                <span className="block text-[10px] font-normal text-slate-400 mt-1">Sắp có</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
 
 export default function PatientDashboard() {
   const [mounted, setMounted] = useState(false);
+  // Người dùng đang đăng nhập (null = chưa đăng nhập → hiện màn hình đăng nhập/đăng ký)
+  // Dùng chung cho mọi vai trò; sau khi đăng nhập mở đúng cổng theo user.role
+  const [user, setUser] = useState<AuthUser | null>(null);
   // Mặc định mở Trang chủ khi người dùng vào portal
   const [activeTab, setActiveTab] = useState<PatientTab>('home');
 
-  // Shared state giữa Chat AI và Đặt lịch khám
+  // Shared state giữa Chat AI, Cơ sở y tế và Đặt lịch khám
   const [aiSummary, setAiSummary] = useState<string>('');
   const [selectedFacility, setSelectedFacility] = useState<string>('');
+  const [selectedFacilityId, setSelectedFacilityId] = useState<string | undefined>();
+  const [specialtyIds, setSpecialtyIds] = useState<string[] | undefined>();
   const [attachSummary, setAttachSummary] = useState<boolean>(true);
 
-  // Dữ liệu mẫu thông tin bệnh nhân
-  const [profile, setProfile] = useState({
-    fullName: 'Võ Nguyễn Tường Vi',
-    phone: '0901234567',
-    bhyt: 'DN4791234567890',
-    address: 'Ký túc xá Khu B, ĐHQG-HCM, TP. Dĩ An, Bình Dương',
-  });
+  // Thông tin hiển thị nhanh của bệnh nhân (tên lấy từ tài khoản đăng nhập)
+  const [profile, setProfile] = useState(EMPTY_PROFILE);
+
+  const enterPortal = (u: AuthUser) => {
+    setUser(u);
+    setProfile((p) => ({ ...p, fullName: u.full_name }));
+    setActiveTab('home');
+  };
+
+  // Đăng xuất: xóa toàn bộ dữ liệu tạm của phiên trước
+  const leavePortal = () => {
+    setUser(null);
+    setActiveTab('home');
+    setAiSummary('');
+    setSelectedFacility('');
+    setSelectedFacilityId(undefined);
+    setSpecialtyIds(undefined);
+    setAttachSummary(true);
+    setProfile(EMPTY_PROFILE);
+  };
 
   useEffect(() => {
+    // Khôi phục phiên đã lưu (Ghi nhớ đăng nhập)
+    const s = getSession();
+    if (s) enterPortal(s.user);
     setMounted(true);
   }, []);
 
@@ -38,10 +117,20 @@ export default function PatientDashboard() {
     return <div className="min-h-screen bg-[#F3FAF0]" />;
   }
 
+  // Chưa đăng nhập, hoặc còn phải đổi mật khẩu lần đầu (tài khoản do hệ thống cấp)
+  if (!user || user.must_change_password) {
+    return <AuthScreen onAuthenticated={enterPortal} pendingPasswordChange={user?.must_change_password ? user : null} />;
+  }
+
+  // Nhân sự y tế, KHTH, quản trị viên → cổng riêng theo vai trò
+  if (user.role !== 'PATIENT') {
+    return <StaffPortalPlaceholder user={user} onLogout={leavePortal} />;
+  }
+
   return (
     <div className="flex min-h-screen bg-[#F3FAF0]">
       {/* 1. Sidebar điều hướng */}
-      <PatientSidebar activeTab={activeTab} setActiveTab={setActiveTab} />
+      <PatientSidebar activeTab={activeTab} setActiveTab={setActiveTab} onLogout={leavePortal} />
 
       {/* 2. Vùng hiển thị nội dung chính */}
       <main className="flex-1 p-8 overflow-y-auto max-h-screen">
@@ -62,13 +151,19 @@ export default function PatientDashboard() {
               setAttachSummary(true);
               setActiveTab('booking');
             }}
+            onFindFacilities={(ids) => {
+              setSpecialtyIds(ids);
+              setActiveTab('facilities');
+            }}
           />
         )}
 
         {activeTab === 'facilities' && (
           <FacilitiesTab
-            onSelectFacility={(name) => {
+            initialSpecialtyIds={specialtyIds}
+            onSelectFacility={(name, id) => {
               setSelectedFacility(name);
+              setSelectedFacilityId(id);
               setActiveTab('booking');
             }}
           />
@@ -78,6 +173,7 @@ export default function PatientDashboard() {
           <BookingTab
             facility={selectedFacility}
             setFacility={setSelectedFacility}
+            facilityId={selectedFacilityId}
             aiSummary={aiSummary}
             attachSummary={attachSummary}
             setAttachSummary={setAttachSummary}
