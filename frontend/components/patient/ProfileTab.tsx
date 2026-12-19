@@ -188,7 +188,7 @@ export default function ProfileTab({ setProfile }: Props) {
 
   // DELETE /me/chat-data
   const deleteChat = async () => {
-    if (!window.confirm('Xóa toàn bộ nội dung hội thoại với chatbot (không ảnh hưởng hồ sơ sức khỏe)?')) return;
+    if (!window.confirm('Xóa bản nháp hội thoại trong phiên trình duyệt này?')) return;
     setError(null);
     try {
       setChatTask((await api.deleteChatData()).data);
@@ -495,10 +495,10 @@ export default function ProfileTab({ setProfile }: Props) {
           </div>
 
           <div className="p-4 rounded-xl border border-[#DDF0E1] space-y-2">
-            <p className="font-bold text-slate-800">Xóa dữ liệu hội thoại AI</p>
-            <p className="text-xs text-slate-500">Chỉ xóa nội dung trò chuyện; hồ sơ sức khỏe và lịch hẹn được giữ nguyên.</p>
+            <p className="font-bold text-slate-800">Xóa bản nháp hội thoại trong ứng dụng</p>
+            <p className="text-xs text-slate-500">Thao tác này dọn dữ liệu hội thoại trong phiên trình duyệt. Workspace Dify quản lý bản hội thoại trên Dify.</p>
             <button type="button" onClick={deleteChat} className={btnOutline}>
-              Yêu cầu xóa hội thoại
+              Xóa bản nháp hội thoại
             </button>
             {chatTask && (
               <div className="text-xs">
