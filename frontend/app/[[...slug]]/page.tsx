@@ -17,6 +17,30 @@ import type { AuthUser, Role } from '@/components/patient/constants';
 
 const EMPTY_PROFILE = { fullName: '', phone: '', bhyt: '', address: '' };
 
+// Mỗi tab có đường dẫn riêng trên thanh địa chỉ (F5, nút Back, gửi link đều giữ đúng tab)
+const TAB_PATH: Record<PatientTab, string> = {
+  home: '/home',
+  chat: '/chat',
+  facilities: '/facilities',
+  booking: '/booking',
+  appointments: '/appointments',
+  records: '/records',
+  feedback: '/feedback',
+  profile: '/profile',
+};
+const LOGIN_PATH = '/login';
+
+function tabFromPath(path: string): PatientTab | null {
+  const hit = (Object.keys(TAB_PATH) as PatientTab[]).find((t) => TAB_PATH[t] === path.replace(/\/+$/, ''));
+  return hit ?? null;
+}
+
+function setUrl(path: string, replace = false) {
+  if (typeof window === 'undefined' || window.location.pathname === path) return;
+  if (replace) window.history.replaceState(null, '', path);
+  else window.history.pushState(null, '', path);
+}
+
 // Chức năng của từng vai trò nhân sự (theo use case trong báo cáo) — cổng riêng sẽ làm sau
 const STAFF_FEATURES: Record<Exclude<Role, 'PATIENT'>, string[]> = {
   NURSE: ['Tiếp nhận & check-in QR', 'Tạo hồ sơ bệnh nhân vãng lai', 'Phân luồng & điều phối phòng khám', 'Hàng đợi & gọi số', 'Đo sinh hiệu ban đầu', 'Thống kê & bàn giao ca'],
@@ -88,16 +112,26 @@ export default function PatientDashboard() {
   // Thông tin hiển thị nhanh của bệnh nhân (tên lấy từ tài khoản đăng nhập)
   const [profile, setProfile] = useState(EMPTY_PROFILE);
 
+  // Chuyển tab + cập nhật URL
+  const goTab = (tab: PatientTab) => {
+    setActiveTab(tab);
+    setUrl(TAB_PATH[tab]);
+  };
+
   const enterPortal = (u: AuthUser) => {
     setUser(u);
     setProfile((p) => ({ ...p, fullName: u.full_name }));
-    setActiveTab('home');
+    // Giữ tab theo URL hiện tại (vd F5 ở /chat vẫn ở Hỏi Navi), mặc định Trang chủ
+    const tab = tabFromPath(window.location.pathname) ?? 'home';
+    setActiveTab(tab);
+    setUrl(u.role === 'PATIENT' ? TAB_PATH[tab] : '/', true);
   };
 
   // Đăng xuất: xóa toàn bộ dữ liệu tạm của phiên trước
   const leavePortal = () => {
     setUser(null);
     setActiveTab('home');
+    setUrl(LOGIN_PATH);
     setAiSummary('');
     setSelectedFacility('');
     setSelectedFacilityId(undefined);
@@ -110,7 +144,17 @@ export default function PatientDashboard() {
     // Khôi phục phiên đã lưu (Ghi nhớ đăng nhập)
     const s = getSession();
     if (s) enterPortal(s.user);
+    else setUrl(LOGIN_PATH, true);
     setMounted(true);
+
+    // Nút Back/Forward của trình duyệt
+    const onPop = () => {
+      const tab = tabFromPath(window.location.pathname);
+      if (tab) setActiveTab(tab);
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   if (!mounted) {
@@ -130,7 +174,7 @@ export default function PatientDashboard() {
   return (
     <div className="flex min-h-screen bg-[#F3FAF0]">
       {/* 1. Sidebar điều hướng */}
-      <PatientSidebar activeTab={activeTab} setActiveTab={setActiveTab} onLogout={leavePortal} />
+      <PatientSidebar activeTab={activeTab} setActiveTab={goTab} onLogout={leavePortal} />
 
       {/* 2. Vùng hiển thị nội dung chính */}
       <main className="flex-1 p-8 overflow-y-auto max-h-screen">
@@ -138,7 +182,7 @@ export default function PatientDashboard() {
         {activeTab === 'home' && (
           <HomeTab
             userName={profile.fullName}
-            onNavigate={(tab) => setActiveTab(tab)}
+            onNavigate={(tab) => goTab(tab)}
           />
         )}
 
@@ -149,11 +193,11 @@ export default function PatientDashboard() {
             setAiSummary={setAiSummary}
             onGoToBooking={() => {
               setAttachSummary(true);
-              setActiveTab('booking');
+              goTab('booking');
             }}
             onFindFacilities={(ids) => {
               setSpecialtyIds(ids);
-              setActiveTab('facilities');
+              goTab('facilities');
             }}
           />
         )}
@@ -164,7 +208,7 @@ export default function PatientDashboard() {
             onSelectFacility={(name, id) => {
               setSelectedFacility(name);
               setSelectedFacilityId(id);
-              setActiveTab('booking');
+              goTab('booking');
             }}
           />
         )}
@@ -177,7 +221,7 @@ export default function PatientDashboard() {
             aiSummary={aiSummary}
             attachSummary={attachSummary}
             setAttachSummary={setAttachSummary}
-            onBookingSuccess={() => setActiveTab('appointments')}
+            onBookingSuccess={() => goTab('appointments')}
           />
         )}
 
