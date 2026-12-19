@@ -129,7 +129,7 @@ export default function AppointmentsTab(_props: Props) {
   const currentAvail = avail?.find((it) => it.doctor.staff_id === newDoctorId);
 
   return (
-    <div className="bg-white rounded-2xl p-6 border border-[#8FD7D2]/40 shadow-sm space-y-5">
+    <div className="bg-white rounded-2xl p-4 sm:p-6 border border-[#8FD7D2]/40 shadow-sm space-y-5">
       <TabHeader
         icon="📋"
         title="Lịch hẹn khám của bạn"
@@ -250,7 +250,6 @@ export default function AppointmentsTab(_props: Props) {
                           <KV label="Đính kèm tóm tắt" value={detail.summary_attached ? 'Có' : 'Không'} />
                           <KV label="Đã chia sẻ tóm tắt" value={detail.summary_shared ? 'Có' : 'Không'} />
                           {detail.status === 'CANCELLED' && <KV label="Lý do hủy" value={detail.cancelled_reason ?? '(không ghi lý do)'} />}
-                          <KV label="Mã QR" value={detail.e_ticket.qr_code} mono />
                         </div>
                       </div>
 
@@ -283,7 +282,7 @@ export default function AppointmentsTab(_props: Props) {
                               <input type="date" min={todayVN()} className={inputCls} value={newDate} onChange={(e) => setNewDate(e.target.value)} />
                             </label>
                             <label className="text-xs text-slate-600">
-                              Bác sĩ (new_doctor_id, mặc định giữ nguyên)
+                              Bác sĩ (mặc định giữ nguyên)
                               <select
                                 className={inputCls}
                                 value={newDoctorId}

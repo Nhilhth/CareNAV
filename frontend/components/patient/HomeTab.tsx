@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { PatientTab } from './PatientSidebar';
 import { APPOINTMENT_STATUS_LABEL, CHATBOT_NAME, SERVICE_HEALTH_LABEL, formatDate, formatTime, todayVN } from './constants';
 import * as api from './constants';
+import { PageTitle } from './AIDisclaimer';
 import type { Appointment, SystemStatus } from './constants';
 
 interface HomeTabProps {
@@ -74,6 +75,8 @@ export default function HomeTab({ userName, onNavigate }: HomeTabProps) {
 
   return (
     <div className="space-y-6">
+      <PageTitle icon="🏠" title="Trang chủ" subtitle="Tổng quan sức khỏe, lịch hẹn sắp tới và thao tác nhanh" />
+
       {/* Banner chào mừng */}
       <div className="bg-[#DDF0E1] border border-[#7ECF91]/60 p-6 rounded-2xl shadow-sm flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <div>

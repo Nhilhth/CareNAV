@@ -94,14 +94,29 @@ export function KV({ label, value, mono }: { label: string; value: React.ReactNo
   );
 }
 
-export function TabHeader({ icon, title, subtitle, right }: { icon: string; title: string; subtitle: string; right?: React.ReactNode }) {
+export function TabHeader({ title, subtitle, right }: { icon?: string; title: string; subtitle: string; right?: React.ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-3 border-b border-[#DDF0E1] pb-4">
-      <div className="flex items-center gap-2">
-        <span className="text-2xl">{icon}</span>
+    // Ghim tiêu đề tab ở đầu trang khi cuộn (bù đúng padding p-4 sm:p-6 của khung tab)
+    <div className="sticky top-0 z-30 -mx-4 -mt-4 sm:-mx-6 sm:-mt-6 px-4 pt-4 sm:px-6 sm:pt-6 pr-16 sm:pr-20 pb-4 bg-white/95 backdrop-blur rounded-t-2xl border-b border-[#DDF0E1] flex flex-wrap items-center justify-between gap-3">
+      <div className="flex items-center gap-2 min-w-0">
         <div>
           <h2 className="text-lg font-bold text-[#33B4AA]">{title}</h2>
           <p className="text-xs text-slate-500">{subtitle}</p>
+        </div>
+      </div>
+      {right}
+    </div>
+  );
+}
+
+// Tiêu đề ghim độc lập (cho tab không nằm trong khung card: Trang chủ, Hỏi Navi)
+export function PageTitle({ title, subtitle, right }: { icon?: string; title: string; subtitle?: string; right?: React.ReactNode }) {
+  return (
+    <div className="sticky top-0 z-30 bg-white/95 backdrop-blur rounded-2xl border border-[#DDF0E1] shadow-sm px-4 py-3 pr-16 sm:pr-20 flex flex-wrap items-center justify-between gap-3">
+      <div className="flex items-center gap-2 min-w-0">
+        <div className="min-w-0">
+          <h2 className="text-lg font-bold text-[#33B4AA] leading-tight">{title}</h2>
+          {subtitle && <p className="text-xs text-slate-500">{subtitle}</p>}
         </div>
       </div>
       {right}

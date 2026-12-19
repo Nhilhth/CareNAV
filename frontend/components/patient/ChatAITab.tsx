@@ -12,7 +12,7 @@ import {
 import AIDisclaimer from './AIDisclaimer';
 import { mergeAlerts, redFlagLabel } from './redFlags';
 import * as api from './constants';
-import { ErrorNotice, Spinner, btnOutline, btnPrimary } from './AIDisclaimer';
+import { ErrorNotice, PageTitle, Spinner, btnOutline, btnPrimary } from './AIDisclaimer';
 import type {
   ChatMessageType,
   ChatSession,
@@ -134,6 +134,19 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
   const [suggestions, setSuggestions] = useState<SpecialtySuggestions | null>(null);
   const [panelError, setPanelError] = useState<unknown>(null);
   const [busy, setBusy] = useState<'confirm' | 'triage' | null>(null);
+
+  // Thời gian lưu hội thoại do bệnh nhân chọn ở Thông tin cá nhân (lưu tạm trên trình duyệt,
+  // khi có backend nên gửi kèm POST /chat/sessions hoặc lưu trong cài đặt tài khoản)
+  const [retentionDays, setRetentionDays] = useState(30);
+  useEffect(() => {
+    try {
+      const v = Number(localStorage.getItem('carenav.chatRetentionDays'));
+      if (v > 0) setRetentionDays(v);
+    } catch {
+      /* bỏ qua */
+    }
+  }, []);
+  const retentionUntil = session ? new Date(new Date(session.created_at).getTime() + retentionDays * 86400000).toISOString() : null;
 
   // Vừa khít màn hình: chiều cao = viewport − vị trí đầu khung − lề dưới (chỉ áp dụng từ màn lg)
   const rootRef = useRef<HTMLDivElement>(null);
@@ -370,6 +383,8 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
   const extractedBySrc = (src: string | null) => (src ? symptoms?.symptoms.find((s) => s.name === src) : undefined);
 
   return (
+    <div className="space-y-4">
+    <PageTitle icon="💬" title={`Hỏi ${CHATBOT_NAME}`} subtitle="Mô tả triệu chứng, nhận gợi ý chuyên khoa và tạo bản tóm tắt cho bác sĩ" />
     <div
       ref={rootRef}
       style={fitHeight ? { height: fitHeight, gridTemplateRows: 'minmax(0, 1fr)' } : undefined}
@@ -391,8 +406,8 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
               </div>
               <p className="text-xs text-slate-400 truncate">{CHATBOT_TAGLINE} · Định hướng chuyên khoa & hỗ trợ đặt lịch</p>
               {session && (
-                <p className="text-[10px] text-slate-400 font-mono truncate" title={session.session_id}>
-                  Phiên {session.session_id.slice(0, 8)} · lưu đến {formatDateTime(session.retention_expires_at)}
+                <p className="text-[10px] text-slate-400 truncate">
+                  Hội thoại tự xóa sau {retentionDays} ngày ({formatDateTime(retentionUntil)}) · đổi trong Thông tin cá nhân
                 </p>
               )}
             </div>
@@ -609,13 +624,9 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
                 {isStreaming ? 'Đang cập nhật theo hội thoại...' : symptoms ? `Cập nhật lúc ${formatTime(symptoms.extracted_at)}` : 'Tự điền khi bạn trò chuyện'}
               </p>
             </div>
-            <span
-              className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
-                confirm ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-700 border-amber-200'
-              }`}
-            >
-              {confirm ? 'ĐÃ XÁC NHẬN' : 'NHÁP'}
-            </span>
+            {confirm && (
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded border bg-emerald-50 text-emerald-700 border-emerald-200">✓ Đã xác nhận</span>
+            )}
           </div>
 
           {reconfirmNote && !confirm && (
@@ -744,7 +755,6 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
               <div className="space-y-0.5">
                 <p className="font-bold">Đã xác nhận lúc {formatTime(confirm.confirmed_at)}</p>
                 <p>{confirm.shared ? `Đã chia sẻ cho điều dưỡng/bác sĩ (${formatTime(confirm.shared_at)})` : 'Không chia sẻ cho cơ sở khám'}</p>
-                {summary && <p className="text-[10px] text-emerald-700/70 font-mono">summary_id {summary.summary_id.slice(0, 8)}</p>}
               </div>
               <button
                 type="button"
@@ -849,6 +859,7 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
           )}
         </div>
       </div>
+    </div>
     </div>
   );
 }
