@@ -43,9 +43,29 @@ const REGIONS = ['Quận 5', 'Bình Thạnh', 'Thủ Đức'];
 // - trọng số distance luôn = 0, không gửi location/address_text/max_distance_km
 const USED_WEIGHTS = ['expertise', 'cost', 'wait_time'] as const;
 
+// Sắp xếp theo đúng 3 tiêu chí chấm điểm (+ điểm tổng, lịch sớm nhất)
+type SortKey = '' | 'expertise' | 'cost' | 'wait_time' | 'earliest_slot';
+const SORT_OPTIONS: [SortKey, string][] = [
+  ['', 'Điểm tổng hợp cao nhất'],
+  ['expertise', 'Chuyên môn tốt nhất'],
+  ['cost', 'Chi phí hợp lý nhất'],
+  ['wait_time', 'Thời gian chờ ngắn nhất'],
+  ['earliest_slot', 'Có lịch sớm nhất'],
+];
+
+// Chỉ đường bằng link/nhúng Google Maps (không gọi API tính đường)
+const MAPS_KEY = process.env.NEXT_PUBLIC_GOOGLE_MAPS_EMBED_KEY;
+const directionsLink = (origin: string, destination: string) =>
+  `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}&travelmode=driving`;
+const directionsEmbed = (origin: string, destination: string) =>
+  MAPS_KEY
+    ? `https://www.google.com/maps/embed/v1/directions?key=${MAPS_KEY}&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}&mode=driving&language=vi&region=VN`
+    : `https://www.google.com/maps?saddr=${encodeURIComponent(origin)}&daddr=${encodeURIComponent(destination)}&output=embed`;
+
 /* ---------- Thẻ kết quả xếp hạng (dùng chung cho search / recommend / alternatives) ---------- */
 function RankedCard({
   r,
+  weights,
   status,
   selected,
   onToggleCompare,
@@ -54,6 +74,7 @@ function RankedCard({
   onAlternatives,
 }: {
   r: RankedFacility;
+  weights: Weights;
   status?: OperatingStatus;
   selected?: boolean;
   onToggleCompare?: () => void;
@@ -89,26 +110,33 @@ function RankedCard({
             <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-red-100 text-red-700">Tạm ngưng</span>
           ) : (
             <>
-              <p className="text-lg font-bold text-[#33B4AA] leading-none">{Math.round(r.score * 100)}</p>
-              <p className="text-[10px] text-slate-400">điểm</p>
+              <p className="text-lg font-bold text-[#33B4AA] leading-none">
+                {Math.round(r.score * 100)}
+                <span className="text-[11px] font-semibold text-slate-400">/100</span>
+              </p>
+              <p className="text-[10px] text-slate-400">điểm tổng hợp</p>
             </>
           )}
         </div>
       </div>
 
-      {/* score_breakdown: phần đóng góp từng tiêu chí */}
+      {/* Điểm từng tiêu chí: điểm đạt / điểm tối đa (= mức ưu tiên × 100); cộng lại = điểm tổng hợp */}
       {!suspended && (
         <div className="grid grid-cols-3 gap-2">
-          {USED_WEIGHTS.map((k) => (
-            <div key={k}>
-              <div className="h-1.5 rounded-full bg-[#DDF0E1] overflow-hidden">
-                <div className="h-full bg-[#7ECF91]" style={{ width: `${Math.min(100, (r.score_breakdown[k] / Math.max(r.score, 0.01)) * 100)}%` }} />
+          {USED_WEIGHTS.map((k) => {
+            const pts = Math.round(r.score_breakdown[k] * 100);
+            const max = Math.round(weights[k] * 100);
+            return (
+              <div key={k} title={`${WEIGHT_LABEL[k]}: ${pts}/${max} điểm`}>
+                <div className="h-1.5 rounded-full bg-[#DDF0E1] overflow-hidden">
+                  <div className="h-full bg-[#33B4AA]" style={{ width: `${max ? Math.min(100, (pts / max) * 100) : 0}%` }} />
+                </div>
+                <p className="text-[10px] text-slate-500 mt-0.5">
+                  {WEIGHT_LABEL[k]} <span className="font-semibold text-slate-700">{pts}</span>/{max}
+                </p>
               </div>
-              <p className="text-[10px] text-slate-500 mt-0.5">
-                {WEIGHT_LABEL[k]} {r.score_breakdown[k].toFixed(2)}
-              </p>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -125,7 +153,7 @@ function RankedCard({
         )}
         {onDetail && (
           <button type="button" onClick={onDetail} className={btnOutline}>
-            Chi tiết
+            Chi tiết & chỉ đường
           </button>
         )}
         {onAlternatives && (
@@ -151,8 +179,10 @@ export default function FacilitiesTab({ onSelectFacility, initialSpecialtyIds }:
   const [facilityInfo, setFacilityInfo] = useState<Record<string, { name: string; status: OperatingStatus }>>({});
 
   // GET /facilities/search
-  const [query, setQuery] = useState<FacilitySearchQuery>({ q: '', accepting: false, page: 1, page_size: 6 });
+  const [query, setQuery] = useState<FacilitySearchQuery>({ q: '', accepting: false, page: 1, page_size: 20 });
   const [results, setResults] = useState<RankedFacility[]>([]);
+  const [sortKey, setSortKey] = useState<SortKey>('');
+  const [showScoreHelp, setShowScoreHelp] = useState(false);
   const [meta, setMeta] = useState<PageMeta | null>(null);
 
   // POST /recommendations
@@ -163,6 +193,11 @@ export default function FacilitiesTab({ onSelectFacility, initialSpecialtyIds }:
 
   // Chi tiết & so sánh
   const [detail, setDetail] = useState<FacilityDetail | null>(null);
+  // Chỉ đường: mặc định xuất phát từ địa chỉ trong hồ sơ, có thể đổi sang vị trí hiện tại
+  const [originMode, setOriginMode] = useState<'address' | 'gps'>('address');
+  const [originAddress, setOriginAddress] = useState('');
+  const [gps, setGps] = useState<string | null>(null);
+  const [gpsNote, setGpsNote] = useState<string | null>(null);
   const [detailServices, setDetailServices] = useState<Service[]>([]);
   const detailRef = useRef<HTMLDivElement>(null);
   const [compareIds, setCompareIds] = useState<string[]>([]);
@@ -171,12 +206,13 @@ export default function FacilitiesTab({ onSelectFacility, initialSpecialtyIds }:
   useEffect(() => {
     api.getSpecialties({ active: true }).then((r) => setSpecialties(r.data.items)).catch(setError);
     api.getSystemStatus().then((r) => setStatus(r.data));
+    api.getProfile().then((r) => setOriginAddress((cur) => cur || r.data.address));
     api
       .getFacilities({ page_size: 100 })
       .then((r) => setFacilityInfo(Object.fromEntries(r.data.items.map((f) => [f.facility_id, { name: f.name, status: f.operating_status }]))));
   }, []);
 
-  const runSearch = async (q = query) => {
+  const runSearch = async (q = query, sk: SortKey = sortKey) => {
     setLoading(true);
     setError(null);
     try {
@@ -185,9 +221,17 @@ export default function FacilitiesTab({ onSelectFacility, initialSpecialtyIds }:
         q: q.q || undefined,
         region: q.region || undefined,
         specialty_id: q.specialty_id || undefined,
-        sort: q.sort || undefined,
+        sort: sk === 'earliest_slot' ? 'earliest_slot' : undefined,
       });
-      setResults(res.data.items);
+      let items = res.data.items;
+      // Xếp theo 1 tiêu chí: so điểm tiêu chí đó (score_breakdown), cơ sở không đặt được vẫn ở cuối
+      // (khi có backend nên để API hỗ trợ sort=expertise|cost|wait_time)
+      if (sk === 'expertise' || sk === 'cost' || sk === 'wait_time') {
+        const ok = (r: RankedFacility) => facilityInfo[r.facility_id]?.status !== 'SUSPENDED' && !!r.next_available_slot;
+        const by = (a: RankedFacility, b: RankedFacility) => b.score_breakdown[sk] - a.score_breakdown[sk];
+        items = [...items.filter(ok).sort(by), ...items.filter((r) => !ok(r)).sort(by)].map((r, i) => ({ ...r, rank: i + 1 }));
+      }
+      setResults(items);
       setMeta(res.data.meta);
     } catch (e) {
       setError(e);
@@ -264,6 +308,38 @@ export default function FacilitiesTab({ onSelectFacility, initialSpecialtyIds }:
     }
   };
 
+  // Lấy vị trí hiện tại (cần đồng ý LOCATION)
+  const useCurrentLocation = async () => {
+    setGpsNote(null);
+    try {
+      const consents = (await api.getConsents()).data.items;
+      if (!consents.some((c) => c.purpose === 'LOCATION' && c.granted)) {
+        if (!window.confirm('Cho phép CareNAV dùng vị trí hiện tại của bạn để chỉ đường?')) return;
+        await api.recordConsent({ purpose: 'LOCATION', granted: true, policy_version: api.POLICY_VERSION });
+      }
+    } catch (e) {
+      setError(e);
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsNote('Trình duyệt không hỗ trợ lấy vị trí, đang dùng địa chỉ của bạn.');
+      return;
+    }
+    setOriginMode('gps');
+    setGpsNote('Đang lấy vị trí...');
+    navigator.geolocation.getCurrentPosition(
+      (p) => {
+        setGps(`${p.coords.latitude.toFixed(6)},${p.coords.longitude.toFixed(6)}`);
+        setGpsNote(null);
+      },
+      () => {
+        setOriginMode('address');
+        setGpsNote('Không lấy được vị trí (bạn chưa cho phép trình duyệt?). Đang dùng địa chỉ của bạn.');
+      },
+      { timeout: 8000, enableHighAccuracy: true },
+    );
+  };
+
   const toggleCompare = (id: string) =>
     setCompareIds((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : ids.length >= 4 ? ids : [...ids, id]));
 
@@ -281,10 +357,11 @@ export default function FacilitiesTab({ onSelectFacility, initialSpecialtyIds }:
   };
 
   const list = mode === 'search' ? results : rec?.items ?? [];
+  const listWeights = mode === 'search' ? api.DEFAULT_WEIGHTS : rec?.weights ?? weights;
   const nameOf = (id: string) => facilityInfo[id]?.name ?? id;
 
   return (
-    <div className="bg-white rounded-2xl p-6 border border-[#8FD7D2]/40 shadow-sm space-y-5 pb-24">
+    <div className="bg-white rounded-2xl p-4 sm:p-6 border border-[#8FD7D2]/40 shadow-sm space-y-5 pb-24">
       <TabHeader
         icon="🏥"
         title="Tìm kiếm cơ sở y tế"
@@ -320,7 +397,7 @@ export default function FacilitiesTab({ onSelectFacility, initialSpecialtyIds }:
       {/* Bộ lọc tìm chủ động: q, region, specialty_id, price_min/max, accepting, sort */}
       {mode === 'search' ? (
         <form
-          className="grid grid-cols-2 md:grid-cols-6 gap-2 text-xs"
+          className="grid grid-cols-2 lg:grid-cols-6 gap-2 text-xs"
           onSubmit={(e) => {
             e.preventDefault();
             const q = { ...query, page: 1 };
@@ -343,10 +420,20 @@ export default function FacilitiesTab({ onSelectFacility, initialSpecialtyIds }:
               </option>
             ))}
           </select>
-          <select className={inputCls} value={query.sort ?? ''} onChange={(e) => setQuery({ ...query, sort: (e.target.value || undefined) as FacilitySearchQuery['sort'] })}>
-            <option value="">Xếp theo điểm</option>
-            <option value="cost">Chi phí thấp</option>
-            <option value="earliest_slot">Lịch sớm nhất</option>
+          <select
+            className={inputCls}
+            value={sortKey}
+            onChange={(e) => {
+              const sk = e.target.value as SortKey;
+              setSortKey(sk);
+              runSearch(query, sk);
+            }}
+          >
+            {SORT_OPTIONS.map(([v, label]) => (
+              <option key={v} value={v}>
+                Xếp theo: {label}
+              </option>
+            ))}
           </select>
           <button type="submit" className={btnPrimary}>
             Tìm kiếm
@@ -432,6 +519,40 @@ export default function FacilitiesTab({ onSelectFacility, initialSpecialtyIds }:
 
       {error ? <ErrorNotice error={error} onClose={() => setError(null)} /> : null}
 
+      {/* Giải thích cách tính điểm */}
+      <div className="rounded-xl border border-[#DDF0E1] bg-[#F8FCF8] text-xs">
+        <button type="button" onClick={() => setShowScoreHelp(!showScoreHelp)} className="w-full flex items-center justify-between px-4 py-2.5 text-left">
+          <span className="font-semibold text-[#1e4a3b]">ⓘ Điểm được tính thế nào?</span>
+          <span className="text-slate-400">{showScoreHelp ? 'Thu gọn ▲' : 'Xem ▼'}</span>
+        </button>
+        {showScoreHelp && (
+          <div className="px-4 pb-3 space-y-2 text-slate-600">
+            <p>
+              <b>Điểm tổng hợp (thang 100)</b> = cộng điểm 3 tiêu chí. Điểm tối đa của mỗi tiêu chí bằng mức ưu tiên của tiêu chí đó, hiện là{' '}
+              {USED_WEIGHTS.map((k, i) => (
+                <span key={k}>
+                  {i > 0 && ' · '}
+                  {WEIGHT_LABEL[k]} <b>{Math.round(listWeights[k] * 100)}</b>
+                </span>
+              ))}
+              .
+            </p>
+            <ul className="list-disc pl-4 space-y-0.5">
+              <li>
+                <b>Chuyên môn:</b> thế mạnh của cơ sở với chuyên khoa bạn chọn và điểm “Chuyên môn” bệnh nhân đánh giá.
+              </li>
+              <li>
+                <b>Chi phí:</b> phí khám càng thấp, đánh giá “Chi phí” càng tốt thì điểm càng cao.
+              </li>
+              <li>
+                <b>Thời gian chờ:</b> thời gian chờ trung bình càng ngắn, đánh giá “Thời gian chờ” càng tốt thì điểm càng cao.
+              </li>
+            </ul>
+            <p>Ví dụ “Chuyên môn 38/50” nghĩa là cơ sở đạt 38 trên tối đa 50 điểm của tiêu chí này. Ở chế độ “Gợi ý theo chuyên khoa” bạn chỉnh được mức ưu tiên.</p>
+          </div>
+        )}
+      </div>
+
       {/* Danh sách kết quả */}
       <div className="space-y-3">
         {loading && <Spinner />}
@@ -441,6 +562,7 @@ export default function FacilitiesTab({ onSelectFacility, initialSpecialtyIds }:
             <RankedCard
               key={r.facility_id}
               r={r}
+              weights={listWeights}
               status={facilityInfo[r.facility_id]?.status}
               selected={compareIds.includes(r.facility_id)}
               onToggleCompare={() => toggleCompare(r.facility_id)}
@@ -517,7 +639,7 @@ export default function FacilitiesTab({ onSelectFacility, initialSpecialtyIds }:
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
                 {alternatives.items.map((r) => (
-                  <RankedCard key={r.facility_id} r={r} status={facilityInfo[r.facility_id]?.status} onBook={() => onSelectFacility(r.name, r.facility_id)} />
+                  <RankedCard key={r.facility_id} r={r} weights={listWeights} status={facilityInfo[r.facility_id]?.status} onBook={() => onSelectFacility(r.name, r.facility_id)} />
                 ))}
               </div>
             )}
@@ -584,17 +706,73 @@ export default function FacilitiesTab({ onSelectFacility, initialSpecialtyIds }:
               ))}
             </div>
           </div>
-          {/* Bản đồ nhúng 1 địa điểm (Google Maps Embed, không cần gọi API) */}
-          <iframe
-            title={`Bản đồ ${detail.name}`}
-            src={googleMapsEmbedUrl(`${detail.name}, ${detail.address}`)}
-            className="w-full h-56 rounded-lg border border-[#DDF0E1]"
-            loading="lazy"
-            referrerPolicy="no-referrer-when-downgrade"
-          />
-          <div className="flex gap-2">
-            <a href={googleMapsDirectionsUrl(`${detail.name}, ${detail.address}`)} target="_blank" rel="noopener noreferrer" className={`${btnOutline} flex-1 text-center`}>
-              🧭 Chỉ đường
+          {/* Chỉ đường: xuất phát từ địa chỉ của bệnh nhân hoặc vị trí hiện tại */}
+          {(() => {
+            const destination = `${detail.name}, ${detail.address}`;
+            const origin = originMode === 'gps' && gps ? gps : originAddress.trim();
+            return (
+              <div className="space-y-2">
+                <p className="text-xs font-bold text-slate-700">🧭 Chỉ đường tới cơ sở</p>
+                <div className="flex flex-col md:flex-row gap-2 text-xs">
+                  <div className="inline-flex rounded-lg border border-[#8FD7D2] overflow-hidden font-semibold shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setOriginMode('address')}
+                      className={`px-3 py-2 ${originMode === 'address' ? 'bg-[#33B4AA] text-white' : 'bg-white text-[#1e4a3b]'}`}
+                    >
+                      🏠 Địa chỉ của tôi
+                    </button>
+                    <button
+                      type="button"
+                      onClick={useCurrentLocation}
+                      className={`px-3 py-2 ${originMode === 'gps' ? 'bg-[#33B4AA] text-white' : 'bg-white text-[#1e4a3b]'}`}
+                    >
+                      📍 Vị trí hiện tại
+                    </button>
+                  </div>
+                  {originMode === 'address' ? (
+                    <input
+                      className={inputCls}
+                      value={originAddress}
+                      onChange={(e) => setOriginAddress(e.target.value)}
+                      placeholder="Nhập địa chỉ xuất phát"
+                    />
+                  ) : (
+                    <p className="flex-1 px-3 py-2 rounded-lg bg-[#F3FBEF] text-slate-600 self-center">
+                      {gps ? `Đang dùng vị trí hiện tại của bạn (${gps})` : 'Đang lấy vị trí...'}
+                    </p>
+                  )}
+                </div>
+                {gpsNote && <p className="text-[11px] text-amber-700">{gpsNote}</p>}
+                {origin ? (
+                  <iframe
+                    key={origin + destination}
+                    title={`Chỉ đường tới ${detail.name}`}
+                    src={directionsEmbed(origin, destination)}
+                    className="w-full h-64 md:h-80 rounded-lg border border-[#DDF0E1]"
+                    loading="lazy"
+                    referrerPolicy="no-referrer-when-downgrade"
+                  />
+                ) : (
+                  <iframe
+                    title={`Bản đồ ${detail.name}`}
+                    src={googleMapsEmbedUrl(destination)}
+                    className="w-full h-64 rounded-lg border border-[#DDF0E1]"
+                    loading="lazy"
+                    referrerPolicy="no-referrer-when-downgrade"
+                  />
+                )}
+              </div>
+            );
+          })()}
+          <div className="flex flex-col sm:flex-row gap-2">
+            <a
+              href={(originMode === 'gps' && gps) || originAddress.trim() ? directionsLink((originMode === 'gps' && gps) || originAddress.trim(), `${detail.name}, ${detail.address}`) : googleMapsDirectionsUrl(`${detail.name}, ${detail.address}`)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={`${btnOutline} flex-1 text-center py-2.5`}
+            >
+              Mở trong Google Maps
             </a>
             <button
               type="button"
@@ -647,7 +825,7 @@ export default function FacilitiesTab({ onSelectFacility, initialSpecialtyIds }:
                 <tbody>
                   {(
                     [
-                      ['Chi phí khám trung bình', (c: FacilityCompareItem) => formatVND(c.reference_cost)],
+                      ['Chi phí khám', (c: FacilityCompareItem) => formatVND(c.reference_cost)],
                       ['Lịch trống sớm nhất', (c: FacilityCompareItem) => (c.next_available_slot ? formatDateTime(c.next_available_slot) : 'Hết lịch')],
                       ['Giờ hoạt động', (c: FacilityCompareItem) => c.operating_hours],
                     ] as [string, (c: FacilityCompareItem) => React.ReactNode][]
