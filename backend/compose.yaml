@@ -1,0 +1,42 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: carenav
+      POSTGRES_USER: carenav
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-carenav-local}
+    volumes:
+      - carenav-data:/var/lib/postgresql/data
+      - ../database/carenav_schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ../database/02-hcm-hospital-seed.sql:/docker-entrypoint-initdb.d/02-catalog.sql:ro
+      - ../database/03-hcm-catalog-2026.sql:/docker-entrypoint-initdb.d/03-catalog-2026.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "carenav", "-d", "carenav"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  core:
+    build: ./core
+    environment:
+      DATABASE_JDBC_URL: jdbc:postgresql://postgres:5432/carenav
+      DATABASE_USER: carenav
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:-carenav-local}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  ai-gateway:
+    build: ./ai-gateway
+    environment:
+      CARENAV_CORE_URL: http://core:8081
+      DIFY_BASE_URL: ${DIFY_BASE_URL:-https://api.dify.ai/v1}
+      DIFY_API_KEY: ${DIFY_API_KEY:-}
+      CARENAV_SESSION_SECRET: ${CARENAV_SESSION_SECRET:-}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      - core
+
+volumes:
+  carenav-data:

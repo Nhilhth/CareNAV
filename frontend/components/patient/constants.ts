@@ -539,6 +539,18 @@ export interface Citation {
   doc_id: string;
   version: string;
   title: string;
+  url?: string | null; // liên kết nguồn từ chân trang "Nguồn" của workflow NAVi v3.6.12
+}
+
+// Định hướng chuyên khoa do node 317 (P07.01) của workflow NAVi trả về
+export interface ChatReferral {
+  specialty_code: string;
+  department: string;
+  status: string;
+  care_level: string;
+  priority: string;
+  facility_names: string[];
+  workflow_version: string;
 }
 
 export type ChatMessageType = 'CLARIFYING_QUESTION' | 'ANSWER' | 'REFUSAL';
@@ -551,6 +563,8 @@ export interface ChatAssistantMessage {
   socrates_missing: string[];
   citations: Citation[];
   disclaimer: string;
+  extracted_symptoms?: ExtractedSymptoms | null;
+  referral?: ChatReferral | null;
 }
 
 // SSE events của POST /chat/sessions/{id}/messages
@@ -630,7 +644,7 @@ export interface SpecialtySuggestions {
 
 /* ##################### 2. HẰNG SỐ & TIỆN ÍCH ##################### */
 // Tên trợ lý AI của CareNAV — đổi ở đây để cập nhật toàn bộ giao diện
-export const CHATBOT_NAME = 'Navi';
+export const CHATBOT_NAME = 'NAVi';
 export const CHATBOT_TAGLINE = 'Trợ lý sức khỏe CareNAV';
 
 // Khuyến cáo rủi ro y khoa — theo FR-3.5 / NFR-6.6 trong luận văn CareNAV
@@ -706,6 +720,7 @@ export const FEEDBACK_CATEGORY_LABEL: Record<FeedbackCategory, string> = {
 };
 
 export const SOCRATES_LABEL: Record<string, string> = {
+  chief_complaint: 'Lý do khám, triệu chứng chính',
   site: 'Vị trí',
   location: 'Vị trí',
   onset: 'Khởi phát',
@@ -1194,6 +1209,7 @@ const db = {
       alert: SafetyAlert | null;
       summary: SymptomSummary | null;
       confirm: SummaryConfirmResult | null;
+      extractedSymptoms?: ExtractedSymptoms | null;
     }
   >(),
   // Trạng thái phía máy khách dùng chung giữa các tab (thật ra nên để trong React context/store)
@@ -2283,9 +2299,35 @@ export function createChatSession() {
     created_at: t.toISOString(),
     retention_expires_at: new Date(t.getTime() + CHAT_RETENTION_DAYS * 86400000).toISOString(),
   };
+  registerChatSession(session);
+  return ok(session, 'Chat session created');
+}
+
+export function registerChatSession(session: ChatSession) {
   db.chats.set(session.session_id, { session, messages: [], alert: null, summary: null, confirm: null });
   db.chatDeletion = null;
-  return ok(session, 'Chat session created');
+}
+
+/** Keep the editable summary in the browser, using the actual conversation turn. */
+export function rememberChatTurn(sessionId: string, userId: string, content: string,
+                                 reply: ChatAssistantMessage, alert: SafetyAlert | null) {
+  const chat = getChat(sessionId);
+  const time = nowIso();
+  chat.messages.push(
+    { message_id: userId, role: 'USER', type: null, content, citations: [], safety_alert: null, created_at: time },
+    { message_id: reply.message_id, role: 'ASSISTANT', type: reply.type, content: reply.content,
+      citations: reply.citations, safety_alert: alert, created_at: time },
+  );
+  if (reply.extracted_symptoms === null) {
+    chat.extractedSymptoms = null;
+    invalidateChatSummary(sessionId);
+  } else if (reply.extracted_symptoms?.session_id === sessionId) {
+    chat.extractedSymptoms = reply.extracted_symptoms;
+  }
+  if (alert) {
+    chat.alert = mergeAlerts(chat.alert, alert);
+    db.client.lastSafetyAlert = chat.alert;
+  }
 }
 
 /* ---------- Trích xuất triệu chứng bằng luật (giả lập LLM) ---------- */
@@ -2347,6 +2389,12 @@ function pick(n: string, rules: [RegExp, string][]) {
 
 function extract(sessionId: string): ExtractedSymptoms {
   const chat = db.chats.get(sessionId)!;
+  if (chat.extractedSymptoms !== undefined) {
+    return chat.extractedSymptoms ?? {
+      session_id: sessionId, chief_complaint: null, symptoms: [], risk_factors: [],
+      relevant_history: [], missing_information: ['chief_complaint'], extracted_at: nowIso(),
+    };
+  }
   const text = chat.messages.filter((m) => m.role === 'USER').map((m) => m.content).join('. ');
   const n = normalizeVi(text);
   const num = /(\d+) ?(ngay|tuan|thang|gio)/.exec(n);
@@ -2515,19 +2563,20 @@ export async function getChatSymptoms(sessionId: string) {
 }
 
 // POST /chat/sessions/{id}/summary
-export async function createSummary(sessionId: string) {
+export async function createSummary(sessionId: string, draft?: SummaryContent) {
   const chat = getChat(sessionId);
   if (aiDown()) return failAsync(503, 'AI_UNAVAILABLE', 'Dịch vụ AI tạm thời không khả dụng');
   const ex = extract(sessionId);
-  if (!ex.symptoms.length) {
-    return failAsync(422, 'INSUFFICIENT_INFORMATION', 'Chưa đủ thông tin triệu chứng để tạo bản tóm tắt', ex.missing_information.map((f) => ({ field: f, issue: 'MISSING' })));
-  }
-  const content: SummaryContent = {
-    chief_complaint: ex.chief_complaint ?? ex.symptoms[0].name,
+  const content: SummaryContent = draft ?? {
+    chief_complaint: ex.chief_complaint ?? ex.symptoms[0]?.name ?? '',
     symptoms: ex.symptoms.map(({ aggravating_factors: _a, relieving_factors: _r, ...s }) => s),
     risk_factors: ex.risk_factors,
     relevant_history: ex.relevant_history,
   };
+  if (!content.chief_complaint.trim() || !content.symptoms.some((symptom) => symptom.name.trim())) {
+    return failAsync(422, 'INSUFFICIENT_INFORMATION', 'Cần lý do khám và ít nhất một triệu chứng để tạo bản tóm tắt.');
+  }
+  invalidateChatSummary(sessionId);
   chat.summary = {
     summary_id: uuid(),
     status: 'DRAFT',
@@ -2538,6 +2587,15 @@ export async function createSummary(sessionId: string) {
   };
   chat.confirm = null;
   return ok(chat.summary, 'Summary created');
+}
+
+export function invalidateChatSummary(sessionId: string) {
+  const chat = getChat(sessionId);
+  if (chat.summary && db.client.lastSharedSummary?.summary_id === chat.summary.summary_id) {
+    db.client.lastSharedSummary = null;
+  }
+  chat.summary = null;
+  chat.confirm = null;
 }
 
 // POST /chat/sessions/{id}/summary/confirm
@@ -2564,8 +2622,8 @@ export async function suggestSpecialties(body: { session_id: string }) {
   if (!ex.symptoms.length) return failAsync(422, 'INSUFFICIENT_INFORMATION', 'Chưa đủ thông tin hoặc độ tin cậy thấp');
   const counts = new Map<string, string[]>();
   ex.symptoms.forEach((s) => {
-    const sp = SYMPTOM_RULES.find((r) => r.name === s.name)!.sp;
-    counts.set(sp, [...(counts.get(sp) ?? []), s.name.toLowerCase()]);
+    const sp = SYMPTOM_RULES.find((r) => r.name === s.name)?.sp;
+    if (sp) counts.set(sp, [...(counts.get(sp) ?? []), s.name.toLowerCase()]);
   });
   const suggestions = [...counts.entries()]
     .sort((a, b) => b[1].length - a[1].length)

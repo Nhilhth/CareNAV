@@ -51,7 +51,8 @@ const RULES: { code: string; label: string; level: Level; pattern: RegExp }[] = 
     code: 'self_harm',
     label: 'Nguy cơ tự hại',
     level: 'URGENT',
-    pattern: /tu tu|tu sat|muon chet|khong muon song|tu lam hai/,
+    // Cùng nhóm cụm từ với node 110 của workflow NAVi; tránh "từ từ" và "đau muốn chết".
+    pattern: /(muon|dinh|y dinh|nghi (den|toi)) tu tu|tu sat|ket lieu (cuoc doi|ban than)|khong (con )?muon song|chan song|chi muon chet|muon chet di cho xong|tu (lam )?(hai|dau) ban than|(muon|dinh) treo co|uong thuoc de chet/,
   },
   // Mức WARNING: cần khám sớm nhưng chưa tới mức gọi cấp cứu ngay
   {
@@ -68,7 +69,12 @@ const RULES: { code: string; label: string; level: Level; pattern: RegExp }[] = 
   },
 ];
 
-export const RED_FLAG_LABELS: Record<string, string> = Object.fromEntries(RULES.map((r) => [r.code, r.label]));
+export const RED_FLAG_LABELS: Record<string, string> = {
+  ...Object.fromEntries(RULES.map((r) => [r.code, r.label])),
+  // Mã do ai-gateway trả khi luật sàng lọc của workflow NAVi phát hiện dấu hiệu khẩn
+  emergency_sign: 'Dấu hiệu cần cấp cứu',
+  other: 'Dấu hiệu cần cấp cứu',
+};
 
 export function redFlagLabel(code: string) {
   return RED_FLAG_LABELS[code] ?? code;

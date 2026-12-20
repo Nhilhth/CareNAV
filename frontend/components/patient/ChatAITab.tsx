@@ -13,13 +13,18 @@ import AIDisclaimer from './AIDisclaimer';
 import { mergeAlerts, redFlagLabel } from './redFlags';
 import * as api from './constants';
 import { ErrorNotice, PageTitle, Spinner, btnOutline, btnPrimary } from './AIDisclaimer';
+import { DirectoryCard } from './FacilityDirectory';
+import RichText from './RichText';
+import { beginLiveSession, streamLiveMessage } from './liveApi';
+import type { DirectoryFacility } from './liveApi';
 import type {
+  ChatAssistantMessage,
   ChatMessageType,
   ChatSession,
+  ChatReferral,
   Citation,
   ExtractedSymptoms,
   SafetyAlert,
-  SpecialtySuggestions,
   SummaryConfirmResult,
   SummaryContent,
   SummarySymptom,
@@ -30,8 +35,7 @@ interface Props {
   aiSummary: string;
   setAiSummary: (val: string) => void;
   onGoToBooking: () => void;
-  // Tùy chọn: chuyển sang tab Tìm cơ sở với danh sách chuyên khoa được gợi ý
-  onFindFacilities?: (specialtyIds: string[]) => void;
+  onFindFacilities?: () => void;
 }
 
 interface UiMessage {
@@ -41,6 +45,7 @@ interface UiMessage {
   time: string; // ISO
   type?: ChatMessageType;
   citations?: Citation[];
+  referral?: ChatReferral | null;
   socrates_missing?: string[];
   disclaimer?: string;
   streaming?: boolean;
@@ -73,11 +78,12 @@ const TYPE_BADGE: Record<ChatMessageType, { text: string; cls: string }> = {
 const welcome = (): UiMessage => ({
   id: 'welcome',
   sender: 'ai',
-  text: `Chào bạn, mình là ${CHATBOT_NAME} — ${CHATBOT_TAGLINE.toLowerCase()}. Bạn đang cảm thấy không khỏe ở đâu hoặc có biểu hiện khó chịu nào gần đây?`,
+  text: `Chào bạn, mình là ${CHATBOT_NAME} — ${CHATBOT_TAGLINE}. Bạn đang cảm thấy không khỏe ở đâu hoặc có biểu hiện khó chịu nào gần đây?`,
   time: '', // để trống tránh lệch giờ giữa SSR và client
 });
 
 const emptyDraft = (): Draft => ({ chief_complaint: '', symptoms: [], risk_factors: [], relevant_history: [] });
+const symptomKey = (name: string) => name.normalize('NFC').trim().toLocaleLowerCase('vi');
 const listToText = (xs: string[]) => xs.join(', ');
 const textToList = (s: string) =>
   s
@@ -110,6 +116,9 @@ const fieldCls =
 export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFindFacilities }: Props) {
   // Phiên & đồng ý
   const [session, setSession] = useState<ChatSession | null>(null);
+  const liveConsent = useRef(false);
+  const sessionToken = useRef('');
+  const activeRequest = useRef<AbortController | null>(null);
   const [consentNeeded, setConsentNeeded] = useState(false);
   const [sessionError, setSessionError] = useState<unknown>(null);
   const [initLoading, setInitLoading] = useState(true);
@@ -122,7 +131,7 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
   const [safetyAlert, setSafetyAlert] = useState<SafetyAlert | null>(null);
   const chatBottomRef = useRef<HTMLDivElement>(null);
 
-  // Tóm tắt real-time: AI điền dần theo GET /symptoms, bệnh nhân sửa trực tiếp
+  // NAVi điền nháp từ dữ kiện của phiên chat, bệnh nhân có thể sửa trực tiếp.
   const [symptoms, setSymptoms] = useState<ExtractedSymptoms | null>(null);
   const [draft, setDraft] = useState<Draft>(emptyDraft());
   const dirty = useRef<Set<string>>(new Set()); // trường bệnh nhân đã sửa → AI không ghi đè
@@ -131,7 +140,7 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
   const [summary, setSummary] = useState<SymptomSummary | null>(null);
   const [confirm, setConfirm] = useState<SummaryConfirmResult | null>(null);
   const [reconfirmNote, setReconfirmNote] = useState(false);
-  const [suggestions, setSuggestions] = useState<SpecialtySuggestions | null>(null);
+  const [directoryResults, setDirectoryResults] = useState<DirectoryFacility[]>([]);
   const [panelError, setPanelError] = useState<unknown>(null);
   const [busy, setBusy] = useState<'confirm' | 'triage' | null>(null);
 
@@ -184,7 +193,6 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
     setSummary(null);
     setConfirm(null);
     setReconfirmNote(false);
-    setSuggestions(null);
   };
 
   // Bước 1: kiểm tra đồng ý AI_CHAT_DATA → tạo phiên (POST /chat/sessions)
@@ -192,16 +200,18 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
     setInitLoading(true);
     setSessionError(null);
     try {
-      const consents = (await api.getConsents()).data.items;
-      if (!consents.some((c) => c.purpose === 'AI_CHAT_DATA' && c.granted)) {
+      if (!liveConsent.current) {
         setConsentNeeded(true);
         return;
       }
       setConsentNeeded(false);
-      const res = await api.createChatSession();
-      setSession(res.data);
+      const { session_token, ...nextSession } = await beginLiveSession();
+      sessionToken.current = session_token;
+      api.registerChatSession(nextSession);
+      setSession(nextSession);
       setMessages([welcome()]);
       setSafetyAlert(null);
+      setDirectoryResults([]);
       resetSummaryState();
       setAiSummary('');
       api.clientState.clearSession();
@@ -215,12 +225,14 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
 
   useEffect(() => {
     startSession();
+    return () => activeRequest.current?.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const grantConsent = async () => {
     try {
       await api.recordConsent({ purpose: 'AI_CHAT_DATA', granted: true, policy_version: api.POLICY_VERSION });
+      liveConsent.current = true;
       await startSession();
     } catch (e) {
       setSessionError(e);
@@ -231,11 +243,14 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
   const syncDraft = (ex: ExtractedSymptoms) => {
     const isDirty = (k: string) => dirty.current.has(k);
     setDraft((d) => {
-      const rows = [...d.symptoms];
+      const incoming = new Set(ex.symptoms.map((s) => symptomKey(s.name)));
+      const rows = d.symptoms.filter((row) => row._src === null || incoming.has(row._src)
+        || [...dirty.current].some((field) => field.startsWith(`${row._key}.`)));
       ex.symptoms.forEach((s) => {
-        if (removed.current.has(s.name)) return;
-        const i = rows.findIndex((r) => r._src === s.name);
-        const base = i >= 0 ? { ...rows[i] } : ({ _key: `ai-${s.name}`, _src: s.name, name: s.name } as DraftSymptom);
+        const key = symptomKey(s.name);
+        if (removed.current.has(key)) return;
+        const i = rows.findIndex((r) => r._src === key);
+        const base = i >= 0 ? { ...rows[i] } : ({ _key: `ai-${key}`, _src: key, name: s.name } as DraftSymptom);
         if (!isDirty(`${base._key}.name`)) base.name = s.name;
         SYMPTOM_FIELDS.forEach(([f]) => {
           if (!isDirty(`${base._key}.${f}`)) base[f] = s[f];
@@ -255,8 +270,10 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
   // Bất kỳ chỉnh sửa nào sau khi xác nhận → quay lại trạng thái nháp, cần xác nhận lại
   const backToDraft = () => {
     if (confirm) {
+      if (session) api.invalidateChatSummary(session.session_id);
       setConfirm(null);
       setSummary(null);
+      setAiSummary('');
       setReconfirmNote(true);
     }
   };
@@ -291,10 +308,13 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
   // Bước 2–3: gửi tin nhắn, nhận SSE (safety_alert → token → message → done)
   const handleSend = async (textToSend?: string) => {
     const text = (textToSend ?? inputText).trim();
-    if (!text || !session || isStreaming) return;
+    if (!text || !session || isStreaming || activeRequest.current) return;
+    const controller = new AbortController();
+    activeRequest.current = controller;
     const clientId = `c-${Date.now()}`;
     const aiId = `${clientId}-ai`;
     setSendError(null);
+    setDirectoryResults([]);
     if (!textToSend) setInputText('');
     setMessages((prev) => [
       ...prev,
@@ -304,8 +324,11 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
     setIsStreaming(true);
 
     try {
-      for await (const ev of api.sendChatMessage(session.session_id, { content: text, client_message_id: clientId })) {
+      let reply: ChatAssistantMessage | undefined;
+      let alert: SafetyAlert | null = null;
+      for await (const ev of streamLiveMessage(session.session_id, sessionToken.current, text, controller.signal)) {
         if (ev.event === 'safety_alert') {
+          alert = ev.data;
           // Cảnh báo hiển thị ngay (≤ 1s), không khóa ô chat
           setSafetyAlert((prev) => mergeAlerts(prev, ev.data));
           setMessages((prev) => {
@@ -317,37 +340,50 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
           setMessages((prev) => prev.map((m) => (m.id === aiId ? { ...m, text: m.text + ev.data.delta } : m)));
         } else if (ev.event === 'message') {
           const d = ev.data;
+          reply = d;
           setMessages((prev) =>
             prev.map((m) =>
               m.id === aiId
-                ? { ...m, id: d.message_id, text: d.content, type: d.type, citations: d.citations, socrates_missing: d.socrates_missing, disclaimer: d.disclaimer, streaming: false }
+                ? { ...m, id: d.message_id, text: d.content, type: d.type, citations: d.citations, referral: d.referral ?? null, socrates_missing: d.socrates_missing, disclaimer: d.disclaimer, streaming: false }
                 : m,
             ),
           );
+        } else if (ev.event === 'facilities') {
+          setDirectoryResults(ev.data.items);
+        } else if (ev.event === 'done') {
+          sessionToken.current = ev.data.session_token;
         }
       }
-      // Cập nhật bản tóm tắt real-time từ GET /chat/sessions/{id}/symptoms
-      const sym = (await api.getChatSymptoms(session.session_id)).data;
-      setSymptoms(sym);
-      syncDraft(sym);
-      backToDraft();
+      if (reply) api.rememberChatTurn(session.session_id, clientId, text, reply, alert);
+      if (reply?.extracted_symptoms === null) {
+        resetSummaryState();
+        setAiSummary('');
+      } else {
+        const sym = (await api.getChatSymptoms(session.session_id)).data;
+        setSymptoms(sym);
+        syncDraft(sym);
+        backToDraft();
+      }
     } catch (e) {
-      setSendError(e);
-      setMessages((prev) => prev.filter((m) => m.id !== aiId));
+      if (!controller.signal.aborted) {
+        setSendError(e);
+        setMessages((prev) => prev.filter((m) => m.id !== aiId));
+      }
     } finally {
+      activeRequest.current = null;
       setIsStreaming(false);
     }
   };
 
-  // Xác nhận: POST /summary (tạo bản DRAFT) → POST /summary/confirm với edits = nội dung form
+  // Dùng nội dung đã được bệnh nhân xem lại để tạo và xác nhận bản tóm tắt.
   const handleConfirm = async () => {
     if (!session) return;
     setBusy('confirm');
     setPanelError(null);
     try {
       const content = toContent(draft);
-      const created = (await api.createSummary(session.session_id)).data;
-      const res = await api.confirmSummary(session.session_id, { summary_id: created.summary_id, share, edits: content });
+      const created = (await api.createSummary(session.session_id, content)).data;
+      const res = await api.confirmSummary(session.session_id, { summary_id: created.summary_id, share });
       setSummary({ ...created, status: 'CONFIRMED', content });
       setDraft((d) => ({ ...d, symptoms: d.symptoms.filter((x) => x.name.trim()) }));
       setConfirm(res.data);
@@ -360,27 +396,12 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
     }
   };
 
-  // POST /triage/specialty-suggestions
-  const handleTriage = async () => {
-    if (!session) return;
-    setBusy('triage');
-    setPanelError(null);
-    try {
-      const res = await api.suggestSpecialties({ session_id: session.session_id });
-      setSuggestions(res.data);
-    } catch (e) {
-      setPanelError(e);
-    } finally {
-      setBusy(null);
-    }
-  };
-
   const isUrgent = safetyAlert?.level === 'URGENT';
   const aiUnavailable = api.isApiError(sessionError) && sessionError.code === 'AI_UNAVAILABLE';
   const content = toContent(draft);
-  const canConfirm = !!session && !!symptoms?.symptoms.length && !!content.chief_complaint && content.symptoms.length > 0;
+  const canConfirm = !!session && !!content.chief_complaint && content.symptoms.length > 0;
   const lockedForm = !!confirm; // đã xác nhận: hiển thị chỉ đọc cho đến khi bấm "Chỉnh sửa"
-  const extractedBySrc = (src: string | null) => (src ? symptoms?.symptoms.find((s) => s.name === src) : undefined);
+  const extractedBySrc = (src: string | null) => (src ? symptoms?.symptoms.find((s) => symptomKey(s.name) === src) : undefined);
 
   return (
     <div className="space-y-4">
@@ -458,8 +479,8 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
             <div className="p-4 rounded-xl border border-[#7ECF91] bg-white space-y-2 text-xs">
               <p className="font-bold text-[#1e4a3b]">Cần sự đồng ý của bạn</p>
               <p className="text-slate-600">
-                Để trò chuyện với {CHATBOT_NAME}, CareNAV cần lưu nội dung hội thoại để trích xuất triệu chứng và tạo bản tóm tắt. Bạn có thể rút lại đồng ý hoặc yêu cầu xóa
-                dữ liệu hội thoại trong mục Thông tin cá nhân.
+                Tin nhắn của bạn được chuyển đến Dify và mô hình AI đã cấu hình để trả lời. CareNAV che một số thông tin nhận dạng trước khi gửi.
+                Vui lòng tránh nhập họ tên, số giấy tờ hoặc thông tin liên hệ.
               </p>
               <p className="text-[10px] text-slate-400">Phiên bản điều khoản: {api.POLICY_VERSION}</p>
               <button type="button" onClick={grantConsent} className={btnPrimary}>
@@ -476,12 +497,12 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
                   <p>Bạn có thể chuyển sang chế độ chọn thủ công: tự tìm cơ sở và đặt lịch theo chuyên khoa.</p>
                   <div className="flex gap-2">
                     {onFindFacilities && (
-                      <button type="button" className={btnOutline} onClick={() => onFindFacilities([])}>
+                      <button type="button" className={btnOutline} onClick={onFindFacilities}>
                         🏥 Tìm cơ sở y tế
                       </button>
                     )}
                     <button type="button" className={btnOutline} onClick={onGoToBooking}>
-                      📅 Đặt lịch thủ công
+                      📅 Xem đặt lịch mô phỏng
                     </button>
                   </div>
                 </div>
@@ -523,7 +544,7 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
                         isUser ? 'bg-[#33B4AA] text-white rounded-tr-none shadow-sm' : 'bg-white text-slate-800 border border-[#DDF0E1] rounded-tl-none shadow-sm'
                       }`}
                     >
-                      {m.text}
+                      {isUser ? m.text : <RichText text={m.text} />}
                       {m.streaming && <span className="inline-block w-1.5 h-4 bg-[#33B4AA] ml-0.5 align-middle animate-pulse" />}
                     </div>
 
@@ -538,11 +559,24 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
                       </div>
                     )}
 
+                    {m.referral?.department && m.referral.specialty_code !== 'emergency' && (
+                      <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                        <span className="text-[10px] text-slate-400">Gợi ý nơi bắt đầu khám:</span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          {m.referral.department}
+                        </span>
+                      </div>
+                    )}
+
                     {!!m.citations?.length && (
                       <div className="mt-1.5 space-y-0.5">
-                        {m.citations.map((c) => (
+                        <p className="text-[10px] font-semibold text-slate-500">Nguồn tham khảo</p>
+                        {m.citations.map((c, i) => (
                           <p key={c.doc_id} className="text-[10px] text-slate-500">
-                            📚 {c.title} <span className="font-mono text-slate-400">({c.doc_id} · {c.version})</span>
+                            [{i + 1}]{' '}
+                            {c.url ? (
+                              <a href={c.url} target="_blank" rel="noreferrer" className="underline">{c.title}</a>
+                            ) : c.title}
                           </p>
                         ))}
                       </div>
@@ -759,10 +793,7 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
               <button
                 type="button"
                 className="text-[11px] font-semibold underline shrink-0"
-                onClick={() => {
-                  setConfirm(null);
-                  setSummary(null);
-                }}
+                onClick={backToDraft}
               >
                 Chỉnh sửa
               </button>
@@ -776,12 +807,12 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
               <button type="button" disabled={!canConfirm || busy !== null || isStreaming} onClick={handleConfirm} className={`${btnPrimary} w-full py-3`}>
                 {busy === 'confirm' ? 'Đang xác nhận...' : '✓ Xác nhận bản tóm tắt'}
               </button>
-              {!canConfirm && <p className="text-[10px] text-slate-400 text-center">Cần có lý do khám và ít nhất một triệu chứng {CHATBOT_NAME} đã ghi nhận.</p>}
+              {!canConfirm && <p className="text-[10px] text-slate-400 text-center">Cần có lý do khám và ít nhất một triệu chứng để xác nhận.</p>}
             </div>
           )}
         </div>
 
-        {/* 2. Gợi ý chuyên khoa / phân loại cấp cứu */}
+        {/* 2. Kết quả danh mục / cảnh báo cấp cứu */}
         <div className="bg-white rounded-2xl border border-[#DDF0E1] p-5 shadow-sm space-y-3">
           {panelError ? <ErrorNotice error={panelError} onClose={() => setPanelError(null)} /> : null}
 
@@ -804,41 +835,20 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
             </>
           ) : (
             <>
-              <div className="flex items-center justify-between">
-                <h3 className="font-bold text-slate-800 text-sm">🩺 Gợi ý chuyên khoa</h3>
-                <button type="button" disabled={!symptoms?.symptoms.length || busy !== null || isStreaming} onClick={handleTriage} className={btnOutline}>
-                  {busy === 'triage' ? 'Đang phân tích...' : suggestions ? 'Phân tích lại' : 'Phân tích'}
-                </button>
-              </div>
-
-              {suggestions ? (
+              <h3 className="font-bold text-slate-800 text-sm">Cơ sở y tế trong danh mục</h3>
+              {directoryResults.length ? (
                 <div className="space-y-2">
-                  {suggestions.suggestions.map((s, i) => (
-                    <div key={s.specialty_id} className={`p-3 rounded-xl border text-xs ${i === 0 ? 'border-[#7ECF91] bg-[#F3FBEF]' : 'border-[#DDF0E1]'}`}>
-                      <div className="flex justify-between items-center">
-                        <p className="font-bold text-[#1e4a3b]">{s.name}</p>
-                        <span className="font-semibold text-[#33B4AA]">{Math.round(s.confidence * 100)}%</span>
-                      </div>
-                      <div className="h-1.5 bg-[#DDF0E1] rounded-full mt-1.5 overflow-hidden">
-                        <div className="h-full bg-[#33B4AA]" style={{ width: `${s.confidence * 100}%` }} />
-                      </div>
-                      <p className="text-slate-600 mt-1.5">{s.reason}</p>
-                    </div>
-                  ))}
-                  <AIDisclaimer text={suggestions.disclaimer} />
+                  {directoryResults.map((facility) => <DirectoryCard key={facility.facility_id} facility={facility} />)}
                 </div>
               ) : (
-                <p className="text-xs text-slate-400">
-                  {symptoms?.symptoms.length ? 'Bấm “Phân tích” để nhận chuyên khoa phù hợp kèm độ tin cậy.' : `Mô tả triệu chứng cho ${CHATBOT_NAME} trước khi phân tích.`}
-                </p>
+                <p className="text-xs text-slate-500">Bạn có thể hỏi NAVi về địa chỉ bệnh viện hoặc tìm theo chuyên khoa.</p>
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                 {onFindFacilities && (
                   <button
                     type="button"
-                    disabled={!suggestions}
-                    onClick={() => onFindFacilities(suggestions?.suggestions.map((s) => s.specialty_id) ?? [])}
+                    onClick={onFindFacilities}
                     className={`${btnOutline} py-3`}
                   >
                     🏥 Tìm cơ sở phù hợp
@@ -850,7 +860,7 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
                   onClick={onGoToBooking}
                   className={`${btnPrimary} py-3 flex items-center justify-center gap-2 ${onFindFacilities ? '' : 'sm:col-span-2'}`}
                 >
-                  <span>Đặt lịch với tóm tắt này</span>
+                  <span>Đặt lịch mô phỏng với tóm tắt</span>
                   <span>➔</span>
                 </button>
               </div>
