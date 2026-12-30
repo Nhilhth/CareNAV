@@ -23,4 +23,15 @@ public interface ShiftRepository extends JpaRepository<ShiftEntity, Long> {
             @Param("from") OffsetDateTime from,
             @Param("to") OffsetDateTime to
     );
+    @Query("""
+        SELECT s FROM ShiftEntity s
+        WHERE (:from IS NULL OR s.startsAt >= :from)
+          AND (:to IS NULL OR s.endsAt <= :to)
+        ORDER BY s.startsAt ASC
+        """)
+    List<ShiftEntity> findAllInRange(
+            @Param("from") OffsetDateTime from,
+            @Param("to") OffsetDateTime to
+    );
+
 }

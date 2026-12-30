@@ -25,6 +25,16 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
+
+        // ===== TẠM THỜI: giả lập đăng nhập để test API - XÓA TRƯỚC KHI DEPLOY =====
+        var testAuth = new UsernamePasswordAuthenticationToken(
+                1L,     // patientId test, đổi thành id có trong DB của bạn
+                null,
+                List.of(new SimpleGrantedAuthority("ROLE_PATIENT")));
+        SecurityContextHolder.getContext().setAuthentication(testAuth);
+        // ===== HẾT PHẦN TẠM THỜI =====
+
+        /* Code JWT thật - bỏ comment khi test xong
         String header = request.getHeader("Authorization");
         if (header != null && header.startsWith("Bearer ")) {
             try {
@@ -37,6 +47,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 SecurityContextHolder.clearContext();   // để EntryPoint trả 401 → FE gọi /auth/refresh
             }
         }
+        */
+
         chain.doFilter(request, response);
     }
 }

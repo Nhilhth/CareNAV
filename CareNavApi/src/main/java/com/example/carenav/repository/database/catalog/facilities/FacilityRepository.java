@@ -12,9 +12,9 @@ public interface FacilityRepository extends JpaRepository<FacilityEntity, Long> 
 
     @Query("""
             SELECT f FROM FacilityEntity f
-            WHERE (:search IS NULL
-                   OR LOWER(f.name) LIKE LOWER(CONCAT('%', :search, '%'))
-                   OR LOWER(f.address) LIKE LOWER(CONCAT('%', :search, '%')))
+            WHERE (:search IS NULL OR :search = ''
+                   OR LOWER(f.name) LIKE LOWER(CONCAT('%', CAST(:search AS string), '%'))
+                   OR LOWER(COALESCE(f.address, '')) LIKE LOWER(CONCAT('%', CAST(:search AS string), '%')))
             """)
     Page<FacilityEntity> searchFacilities(
             @Param("search") String search,

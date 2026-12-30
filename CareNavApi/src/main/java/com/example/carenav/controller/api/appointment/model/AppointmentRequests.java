@@ -15,7 +15,7 @@ public final class AppointmentRequests {
             @NotNull Long shiftId,
             @NotNull @Future OffsetDateTime appointmentAt,
             Long summaryId,
-            boolean consentToShareSummary
+            Boolean consentToShareSummary
     ) {}
 
     public record RescheduleAppointmentRequest(

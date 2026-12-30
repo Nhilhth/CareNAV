@@ -13,9 +13,9 @@ public interface ClinicRepository extends JpaRepository<ClinicEntity, Long> {
     @Query("""
             SELECT c FROM ClinicEntity c
             WHERE (:facilityId IS NULL OR c.facilityId = :facilityId)
-              AND (:search IS NULL
-                   OR LOWER(c.name) LIKE LOWER(CONCAT('%', :search, '%'))
-                   OR LOWER(COALESCE(c.location, '')) LIKE LOWER(CONCAT('%', :search, '%')))
+              AND (:search IS NULL OR :search = ''
+                   OR LOWER(c.name) LIKE LOWER(CONCAT('%', CAST(:search AS string), '%'))
+                   OR LOWER(COALESCE(c.location, '')) LIKE LOWER(CONCAT('%', CAST(:search AS string), '%')))
             """)
     Page<ClinicEntity> searchClinics(
             @Param("facilityId") Long facilityId,

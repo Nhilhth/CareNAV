@@ -8,6 +8,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.OffsetDateTime;
 import java.util.List;
 
 @Service
@@ -21,6 +22,12 @@ public class ShiftQueryService {
     public ShiftEntity getEntityById(Long shiftId) {
         return shiftRepository.findById(shiftId)
                 .orElseThrow(() -> new IllegalArgumentException("Không tìm thấy ca trực với ID: " + shiftId));
+    }
+    public List<ShiftInfo> getShifts(OffsetDateTime from, OffsetDateTime to) {
+        return shiftRepository.findAllInRange(from, to)
+                .stream()
+                .map(this::toInfo)
+                .toList();
     }
 
     public List<ShiftInfo> getMyShifts(MyShiftQuery query) {

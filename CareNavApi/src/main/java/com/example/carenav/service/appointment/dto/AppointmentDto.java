@@ -29,7 +29,7 @@ public final class AppointmentDto {
             Long shiftId,
             OffsetDateTime appointmentAt,
             Long summaryId,
-            boolean consentToShareSummary
+            Boolean consentToShareSummary
     ) {}
 
     public record RescheduleCommand(

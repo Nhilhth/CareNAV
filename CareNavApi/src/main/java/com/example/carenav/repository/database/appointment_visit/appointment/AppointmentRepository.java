@@ -21,7 +21,7 @@ public interface AppointmentRepository extends JpaRepository<AppointmentEntity, 
             SELECT COUNT(a) FROM AppointmentEntity a
             WHERE a.doctorId = :doctorId
               AND a.shiftId = :shiftId
-              AND a.status NOT IN ('CANCELLED')
+              AND a.status <> 'CANCELLED'
             """)
     long countActiveByDoctorAndShift(@Param("doctorId") Long doctorId, @Param("shiftId") Long shiftId);
 
@@ -41,8 +41,8 @@ public interface AppointmentRepository extends JpaRepository<AppointmentEntity, 
             SELECT a FROM AppointmentEntity a
             JOIN a.patientId p
             WHERE (:appointmentId IS NULL OR a.appointmentId = :appointmentId)
-              AND (:phone IS NULL OR p.phone = :phone)
-              AND (:citizenId IS NULL OR p.citizenId = :citizenId)
+              AND (:phone IS NULL OR :phone = '' OR p.phone = CAST(:phone AS string))
+              AND (:citizenId IS NULL OR :citizenId = '' OR p.citizenId = CAST(:citizenId AS string))
             ORDER BY a.appointmentAt ASC
             """)
     List<AppointmentEntity> searchForNurse(
@@ -56,7 +56,7 @@ public interface AppointmentRepository extends JpaRepository<AppointmentEntity, 
             SELECT COUNT(a) > 0 FROM AppointmentEntity a
             WHERE a.doctorId = :doctorId
               AND a.appointmentAt = :appointmentAt
-              AND a.status NOT IN ('CANCELLED')
+              AND a.status <> 'CANCELLED'
             """)
     boolean existsActiveAtTime(@Param("doctorId") Long doctorId, @Param("appointmentAt") OffsetDateTime appointmentAt);
 }
