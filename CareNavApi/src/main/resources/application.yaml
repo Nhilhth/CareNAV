@@ -1,0 +1,45 @@
+spring:
+  application:
+    name: CareNav
+
+  datasource:
+    # currentSchema=carenav,public: carenav là schema chính, public để thấy các extension (pg_trgm, btree_gist) nếu cài ở public
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/carenav?currentSchema=carenav,public}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD}          # KHÔNG đặt mặc định, KHÔNG commit mật khẩu vào git
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 20           # SD-EXAM-01 đọc song song ~4 truy vấn/request; chỉnh lại sau khi đo tải thực tế
+      connection-timeout: 3000
+
+  jpa:
+    open-in-view: false               # tránh giữ kết nối DB suốt vòng đời request; service đã tự quản lý transaction
+    hibernate:
+      ddl-auto: validate              # phát hiện entity lệch DDL ngay lúc khởi động. Nếu DDL cũ chưa khớp, tạm đặt 'none'
+    show-sql: false                   # dev cần xem SQL: bật logging.level.org.hibernate.SQL=debug ở profile dev
+    properties:
+      hibernate:
+        format_sql: true
+        jdbc:
+          time_zone: UTC              # Instant luôn lưu UTC, tránh lệch giờ theo múi giờ máy chủ
+
+  flyway:
+    enabled: false                    # đang quản lý schema bằng SQL thủ công (chạy V1__auth_tables.sql)
+
+  jackson:
+    property-naming-strategy: SNAKE_CASE   # JSON snake_case. Không áp dụng cho query param/path variable (xem ghi chú)
+
+app:
+  auth:
+    jwt-secret: ${JWT_SECRET}         # bắt buộc, >= 32 ký tự, lấy từ biến môi trường
+    otp-secret: ${OTP_SECRET}         # bắt buộc, chuỗi ngẫu nhiên dài, khác jwt-secret
+    access-token-ttl: 15m
+    refresh-token-ttl: 30d
+    otp-ttl: 5m
+    pending-ttl: 30m
+    resend-cooldown: 60s
+    otp-max-attempts: 5
+    otp-max-resends: 5
+    login-max-failures: 5
+    login-lock-duration: 15m
+    current-terms-version: "2026-01"
