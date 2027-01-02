@@ -68,5 +68,11 @@ public class StaffQueryService {
                 e.getAcademicDegree()
         );
     }
+    public List<StaffInfo> getDoctorsByFacility(Long facilityId, Long specialtyId) {
+        return staffRepository.findDoctorsByFacility(facilityId, specialtyId)
+                .stream()
+                .map(this::toInfo)
+                .toList();
+    }
 
 }

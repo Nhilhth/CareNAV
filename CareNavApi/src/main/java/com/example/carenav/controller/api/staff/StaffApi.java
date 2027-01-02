@@ -47,4 +47,11 @@ public interface StaffApi {
             @PathVariable Long id,
             @PathVariable Long specialtyId
     );
+
+    @GetMapping("/facilities/{facilityId}/doctors")
+    ResponseEntity<List<StaffResponse>> getDoctorsByFacility(
+            @PathVariable Long facilityId,
+            @RequestParam(name = "specialty_id", required = false) Long specialtyId
+    );
+
 }

@@ -62,4 +62,11 @@ public class StaffUseCaseService {
         StaffEntity entity = queryService.getEntityById(cmd.staffId());
         return commandService.update(entity, cmd);
     }
+    public List<StaffInfo> getDoctorsByFacility(Long facilityId, Long specialtyId) {
+        if (facilityId == null) {
+            throw new IllegalArgumentException("facilityId không được để trống");
+        }
+        return queryService.getDoctorsByFacility(facilityId, specialtyId);
+    }
+
 }

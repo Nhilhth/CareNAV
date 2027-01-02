@@ -1,5 +1,7 @@
 package com.example.carenav.repository.database.patients;
 
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -35,4 +37,23 @@ public interface PatientsRepository extends JpaRepository<PatientsEntity,Long> {
     @Query("update PatientsEntity p set p.failedLoginAttempts = 0, p.lockedUntil = null " +
             "where p.patientId = :id")
     int resetLoginFailures(@Param("id") Long id);
+
+    @Query("""
+            SELECT p FROM PatientsEntity p
+            WHERE (:accountStatus IS NULL OR p.accountStatus = :accountStatus)
+              AND (CAST(:keyword AS string) IS NULL
+                   OR LOWER(p.fullName) LIKE LOWER(CONCAT('%', :keyword, '%'))
+                   OR p.phone LIKE CONCAT('%', :keyword, '%')
+                   OR LOWER(p.email) LIKE LOWER(CONCAT('%', :keyword, '%'))
+                   OR p.citizenId LIKE CONCAT('%', :keyword, '%'))
+            """)
+    Page<PatientsEntity> searchPatients(
+            @Param("keyword") String keyword,
+            @Param("accountStatus") AccountStatus accountStatus,
+            Pageable pageable
+    );
+
+    boolean existsByCitizenIdAndPatientIdNot(String citizenId, Long patientId);
+
+    boolean existsByInsuranceNumberAndPatientIdNot(String insuranceNumber, Long patientId);
 }

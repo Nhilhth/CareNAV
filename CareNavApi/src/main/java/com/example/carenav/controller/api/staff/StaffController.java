@@ -92,5 +92,19 @@ public class StaffController implements StaffApi {
         useCaseService.removeSpecialtyFromStaff(id, specialtyId);
         return ResponseEntity.noContent().build();
     }
+    @Override
+    public ResponseEntity<List<StaffResponse>> getDoctorsByFacility(Long facilityId, Long specialtyId) {
+        List<StaffResponse> result = useCaseService.getDoctorsByFacility(facilityId, specialtyId)
+                .stream()
+                .map(s -> new StaffResponse(
+                        s.staffId(),
+                        s.fullName(),
+                        s.role(),
+                        s.academicTitle(),
+                        s.academicDegree()
+                ))
+                .toList();
+        return ResponseEntity.ok(result);
+    }
 
 }
