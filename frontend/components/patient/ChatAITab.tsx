@@ -35,7 +35,7 @@ interface Props {
   aiSummary: string;
   setAiSummary: (val: string) => void;
   onGoToBooking: () => void;
-  onFindFacilities?: () => void;
+  onFindFacilities?: (ids: string[]) => void;
 }
 
 interface UiMessage {
@@ -497,7 +497,7 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
                   <p>Bạn có thể chuyển sang chế độ chọn thủ công: tự tìm cơ sở và đặt lịch theo chuyên khoa.</p>
                   <div className="flex gap-2">
                     {onFindFacilities && (
-                      <button type="button" className={btnOutline} onClick={onFindFacilities}>
+                      <button type="button" className={btnOutline} onClick={() => onFindFacilities([])}>
                         🏥 Tìm cơ sở y tế
                       </button>
                     )}
@@ -848,7 +848,7 @@ export default function ChatAITab({ aiSummary, setAiSummary, onGoToBooking, onFi
                 {onFindFacilities && (
                   <button
                     type="button"
-                    onClick={onFindFacilities}
+                    onClick={() => onFindFacilities([])}
                     className={`${btnOutline} py-3`}
                   >
                     🏥 Tìm cơ sở phù hợp

@@ -405,7 +405,7 @@ export interface AvailabilityItem {
   doctor: DoctorRef;
   facility: FacilityRef;
   clinic_room: ClinicRoomRef;
-  slots: { slot_time: ISODateTime; available: boolean }[];
+  slots: { slot_time: ISODateTime; available: boolean; shift_id?: UUID }[];
 }
 
 export interface AvailabilityQuery {
@@ -415,13 +415,15 @@ export interface AvailabilityQuery {
   facility_id?: UUID;
 }
 
-export type AppointmentStatus = 'BOOKED' | 'CHECKED_IN' | 'CANCELLED' | 'NO_SHOW';
+export type AppointmentStatus = 'BOOKED' | 'CHECKED_IN' | 'CANCELLED' | 'NO_SHOW' | 'SCHEDULED' | 'RESCHEDULED';
 
 export interface Appointment {
   appointment_id: UUID;
   appointment_code: string;
   status: AppointmentStatus;
   slot_time: ISODateTime;
+  clinic_id?: UUID;
+  shift_id?: UUID;
   patient: { patient_id: UUID; full_name: string };
   doctor: DoctorRef;
   facility: FacilityRef;
@@ -441,6 +443,9 @@ export interface AppointmentCreate {
   doctor_id: UUID;
   slot_time: ISODateTime;
   summary_id?: UUID;
+  clinic_id?: UUID;
+  shift_id?: UUID;
+  consent_to_share_summary?: boolean;
 }
 
 export interface AppointmentListQuery extends PageQuery {
@@ -661,6 +666,8 @@ export const APPOINTMENT_STATUS_LABEL: Record<AppointmentStatus, { text: string;
   CHECKED_IN: { text: 'Đã check-in', className: 'bg-sky-100 text-sky-800' },
   CANCELLED: { text: 'Đã hủy', className: 'bg-slate-100 text-slate-500' },
   NO_SHOW: { text: 'Không đến', className: 'bg-amber-100 text-amber-800' },
+  SCHEDULED: { text: 'Đã lên lịch', className: 'bg-[#DDF0E1] text-[#1e4a3b]' },
+  RESCHEDULED: { text: 'Đã đổi lịch', className: 'bg-sky-100 text-sky-800' },
 };
 
 export const ENCOUNTER_STATUS_LABEL: Record<EncounterStatus, string> = {
@@ -967,18 +974,24 @@ const round = (n: number, d = 2) => Math.round(n * 10 ** d) / 10 ** d;
  * Dữ liệu mẫu (seed)
  * ===================================================================== */
 const SPECIALTIES: Specialty[] = [
-  { specialty_id: 'sp-tieu-hoa', name: 'Tiêu hóa - Gan mật', description: 'Bệnh lý dạ dày, ruột, gan, mật, tụy', is_active: true },
-  { specialty_id: 'sp-noi-tq', name: 'Nội tổng quát', description: 'Khám và điều trị nội khoa chung', is_active: true },
-  { specialty_id: 'sp-tim-mach', name: 'Tim mạch', description: 'Bệnh lý tim, mạch máu, huyết áp', is_active: true },
-  { specialty_id: 'sp-ctch', name: 'Chấn thương chỉnh hình', description: 'Xương, khớp, cơ, dây chằng', is_active: true },
-  { specialty_id: 'sp-tmh', name: 'Tai Mũi Họng', description: 'Bệnh lý tai, mũi, họng', is_active: true },
-  { specialty_id: 'sp-ho-hap', name: 'Hô hấp', description: 'Bệnh lý phổi, phế quản', is_active: true },
-  { specialty_id: 'sp-than-kinh', name: 'Thần kinh', description: 'Đau đầu, chóng mặt, bệnh lý thần kinh', is_active: true },
-  { specialty_id: 'sp-noi-tiet', name: 'Nội tiết', description: 'Đái tháo đường, tuyến giáp', is_active: true },
-  { specialty_id: 'sp-cap-cuu', name: 'Hồi sức cấp cứu', description: 'Tiếp nhận ca cấp cứu 24/7', is_active: true },
+  { specialty_id: '1', name: 'Nội tổng quát', description: 'Khám, chẩn đoán và điều trị các bệnh lý nội khoa thông thường ở người lớn.', is_active: true },
+  { specialty_id: '2', name: 'Tim mạch', description: 'Khám, chẩn đoán và theo dõi các bệnh lý tim mạch', is_active: true },
+  { specialty_id: '3', name: 'Nhi khoa', description: 'Khám và chăm sóc sức khỏe trẻ em', is_active: true },
 ];
+const LEGACY_SPECIALTY_IDS: Record<string, string> = {
+  'sp-tieu-hoa': '1',
+  'sp-noi-tq': '1',
+  'sp-tim-mach': '2',
+  'sp-noi-tiet': '1',
+  'sp-tmh': '1',
+  'sp-ho-hap': '1',
+  'sp-than-kinh': '1',
+  'sp-ctch': '1',
+  'sp-cap-cuu': '1',
+};
+const databaseSpecialtyId = (id: string) => LEGACY_SPECIALTY_IDS[id] ?? id;
 const spRef = (id: string) => {
-  const s = SPECIALTIES.find((x) => x.specialty_id === id)!;
+  const s = SPECIALTIES.find((x) => x.specialty_id === databaseSpecialtyId(id))!;
   return { specialty_id: s.specialty_id, name: s.name };
 };
 
@@ -1004,7 +1017,7 @@ const FACILITIES: FacilitySeed[] = [
     operating_status: 'ACTIVE',
     reference_cost: { min: 150000, max: 500000 },
     region: 'Quận 5',
-    expertise: { 'sp-tieu-hoa': 0.95, 'sp-tim-mach': 0.9, 'sp-noi-tq': 0.85, 'sp-noi-tiet': 0.85, 'sp-tmh': 0.8 },
+    expertise: { '1': 0.95, 'sp-tim-mach': 0.9, 'sp-noi-tq': 0.85, 'sp-noi-tiet': 0.85, 'sp-tmh': 0.8 },
     avg_wait_min: 75,
   },
   {
@@ -1017,7 +1030,7 @@ const FACILITIES: FacilitySeed[] = [
     operating_status: 'ACTIVE',
     reference_cost: { min: 100000, max: 450000 },
     region: 'Quận 5',
-    expertise: { 'sp-cap-cuu': 0.98, 'sp-ctch': 0.95, 'sp-tieu-hoa': 0.9, 'sp-tim-mach': 0.88, 'sp-than-kinh': 0.9, 'sp-ho-hap': 0.85 },
+    expertise: { 'sp-cap-cuu': 0.98, 'sp-ctch': 0.95, '1': 0.9, 'sp-tim-mach': 0.88, 'sp-than-kinh': 0.9, 'sp-ho-hap': 0.85 },
     avg_wait_min: 110,
   },
   {
@@ -1030,7 +1043,7 @@ const FACILITIES: FacilitySeed[] = [
     operating_status: 'ACTIVE',
     reference_cost: { min: 120000, max: 400000 },
     region: 'Bình Thạnh',
-    expertise: { 'sp-noi-tiet': 0.88, 'sp-ho-hap': 0.85, 'sp-than-kinh': 0.85, 'sp-noi-tq': 0.8, 'sp-tieu-hoa': 0.8, 'sp-tmh': 0.75, 'sp-ctch': 0.78 },
+    expertise: { 'sp-noi-tiet': 0.88, 'sp-ho-hap': 0.85, 'sp-than-kinh': 0.85, 'sp-noi-tq': 0.8, '1': 0.8, 'sp-tmh': 0.75, 'sp-ctch': 0.78 },
     avg_wait_min: 50,
   },
   {
@@ -1068,18 +1081,18 @@ const DOCTORS: DoctorSeed[] = [];
 
 // [cơ sở, chuyên khoa, số phòng, tầng, giới hạn lượt/ngày, còn tiếp nhận, [bác sĩ, ca]...]
 const ROOM_TABLE: [string, string, string, string, number, boolean, [string, Shift][]][] = [
-  ['fac-dhyd', 'sp-tieu-hoa', 'B204', '2', 60, true, [['BS.CKII Nguyễn Minh Tuấn', 'AM'], ['BS.CKI Lê Hoàng Nam', 'PM']]],
+  ['fac-dhyd', '1', 'B204', '2', 60, true, [['BS.CKII Nguyễn Minh Tuấn', 'AM'], ['BS.CKI Lê Hoàng Nam', 'PM']]],
   ['fac-dhyd', 'sp-tim-mach', 'A301', '3', 50, true, [['PGS.TS.BS Phạm Quốc Hùng', 'AM']]],
   ['fac-dhyd', 'sp-noi-tq', 'A105', '1', 80, true, [['ThS.BS Đỗ Thu Hà', 'AM'], ['BS Trịnh Văn Lộc', 'PM']]],
   ['fac-dhyd', 'sp-noi-tiet', 'A210', '2', 40, true, [['BS.CKI Hồ Ngọc Diệp', 'PM']]],
   ['fac-dhyd', 'sp-tmh', 'C102', '1', 45, true, [['BS.CKII Vũ Đức Anh', 'AM']]],
-  ['fac-cho-ray', 'sp-tieu-hoa', 'K3-12', '3', 90, false, [['ThS.BS Trần Thị Bích Ngọc', 'AM']]],
+  ['fac-cho-ray', '1', 'K3-12', '3', 90, false, [['ThS.BS Trần Thị Bích Ngọc', 'AM']]],
   ['fac-cho-ray', 'sp-ctch', 'K1-05', '1', 70, true, [['BS.CKII Mai Thành Công', 'AM'], ['BS.CKI Lý Gia Bảo', 'PM']]],
   ['fac-cho-ray', 'sp-tim-mach', 'K4-02', '4', 60, true, [['TS.BS Huỳnh Kim Phượng', 'PM']]],
   ['fac-cho-ray', 'sp-than-kinh', 'K5-08', '5', 50, true, [['BS.CKII Châu Minh Khoa', 'AM']]],
   ['fac-cho-ray', 'sp-ho-hap', 'K2-09', '2', 55, true, [['BS.CKI Tôn Nữ Mai Anh', 'AM']]],
   ['fac-cho-ray', 'sp-cap-cuu', 'CC-01', 'Trệt', 999, true, [['BS Trực cấp cứu', 'AM']]],
-  ['fac-gia-dinh', 'sp-tieu-hoa', 'P205', '2', 50, true, [['BS.CKI Phan Thanh Sơn', 'AM'], ['ThS.BS Ngô Mỹ Linh', 'PM']]],
+  ['fac-gia-dinh', '1', 'P205', '2', 50, true, [['BS.CKI Phan Thanh Sơn', 'AM'], ['ThS.BS Ngô Mỹ Linh', 'PM']]],
   ['fac-gia-dinh', 'sp-noi-tiet', 'P110', '1', 40, true, [['BS.CKII Đặng Hữu Phước', 'AM']]],
   ['fac-gia-dinh', 'sp-ho-hap', 'P301', '3', 45, true, [['BS.CKI Lâm Bảo Trâm', 'PM']]],
   ['fac-gia-dinh', 'sp-than-kinh', 'P402', '4', 35, true, [['ThS.BS Kiều Văn Thịnh', 'AM']]],
@@ -1124,8 +1137,8 @@ FACILITIES.forEach((f) => {
   });
   [
     ['Xét nghiệm công thức máu', 90000, null],
-    ['Siêu âm bụng tổng quát', 180000, 'sp-tieu-hoa'],
-    ['Nội soi dạ dày', 450000, 'sp-tieu-hoa'],
+    ['Siêu âm bụng tổng quát', 180000, '1'],
+    ['Nội soi dạ dày', 450000, '1'],
     ['Điện tâm đồ (ECG)', 80000, 'sp-tim-mach'],
   ].forEach(([name, price, sp], i) => {
     SERVICES.push({
@@ -1306,7 +1319,7 @@ function makeAppointment(doc: DoctorSeed, slot_time: string, extra: Partial<Appo
 }
 
 (() => {
-  const docGD = DOCTORS.find((d) => d.facility_id === 'fac-gia-dinh' && d.specialty_id === 'sp-tieu-hoa')!;
+  const docGD = DOCTORS.find((d) => d.facility_id === 'fac-gia-dinh' && d.specialty_id === '1')!;
   const docDH = DOCTORS.find((d) => d.facility_id === 'fac-dhyd' && d.specialty_id === 'sp-noi-tq')!;
   const docTMH = DOCTORS.find((d) => d.facility_id === 'fac-gia-dinh' && d.specialty_id === 'sp-tmh')!;
   db.appointments.push(
@@ -2083,6 +2096,48 @@ export function updateProfile(patch: PatientProfilePatch) {
 
 // GET /specialties (công khai)
 export function getSpecialties(q: PageQuery & { q?: string; active?: boolean } = {}) {
+  if (!useMockAppointments()) {
+    const params = new URLSearchParams({
+      page: String(q.page ?? 1),
+      limit: String(q.page_size ?? 100),
+      sort: 'name_asc',
+    });
+    if (q.q) params.set('keyword', q.q);
+    return appointmentRequest<{
+      items: Array<{
+        specialtyId?: number;
+        specialty_id?: number;
+        name: string;
+        description: string | null;
+      }>;
+      page: number;
+      limit: number;
+      totalElements?: number;
+      total_elements?: number;
+      totalPages?: number;
+      total_pages?: number;
+    }>('specialties?' + params)
+      .then((response) => ({
+        status: 'success',
+        message: 'OK',
+        data: {
+          items: response.items.map((item) => ({
+            specialty_id: String(item.specialtyId ?? item.specialty_id),
+            name: item.name,
+            description: item.description,
+            is_active: true,
+          })),
+          meta: {
+            page: response.page,
+            page_size: response.limit,
+            total: response.totalElements ?? response.total_elements ?? response.items.length,
+          },
+        },
+      }))
+      .catch(() => ok(
+        paginate(SPECIALTIES.filter((item) => !q.q || normalizeVi(item.name).includes(normalizeVi(q.q))), q),
+      ));
+  }
   let rows = SPECIALTIES;
   if (q.q) rows = rows.filter((s) => normalizeVi(s.name).includes(normalizeVi(q.q!)));
   if (q.active != null) rows = rows.filter((s) => s.is_active === q.active);
@@ -2139,8 +2194,154 @@ export function getFacility(id: string) {
  * NHÓM ĐẶT LỊCH HẸN
  * ===================================================================== */
 
+const useMockAppointments = () => process.env.NEXT_PUBLIC_USE_MOCK_APPOINTMENTS === 'true';
+
+type BackendAvailabilitySlot = {
+  shiftId: number;
+  doctorId: number;
+  doctorName: string;
+  clinicId: number;
+  clinicName: string;
+  startsAt: string;
+  endsAt: string;
+  remainingSlots: number;
+};
+
+type BackendAppointment = {
+  appointmentId: number;
+  patientId: number;
+  patientName: string;
+  doctorId: number;
+  doctorName: string;
+  clinicId: number;
+  clinicName: string;
+  shiftId: number;
+  appointmentAt: string;
+  status: string;
+  ticketCode: string;
+  attachedSummaryId: number | null;
+};
+
+async function appointmentRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const accessToken = typeof window !== 'undefined' ? localStorage.getItem('access_token') : null;
+  const response = await fetch('/api/v1/' + path, {
+    ...init,
+    cache: 'no-store',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+      ...init.headers,
+    },
+  });
+  const text = await response.text();
+  let payload: unknown = null;
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = null;
+    }
+  }
+  if (!response.ok) {
+    const error = (payload ?? {}) as {
+      code?: string;
+      message?: string;
+      detail?: { code?: string; message?: string };
+    };
+    throw new ApiError(response.status, {
+      status: 'error',
+      error: {
+        code: error.code ?? error.detail?.code ?? 'REQUEST_FAILED',
+        message: error.message ?? error.detail?.message ?? 'Yêu cầu đặt lịch chưa được xử lý.',
+        details: [],
+        request_id: '',
+      },
+    });
+  }
+  return payload as T;
+}
+
+function normalizeAppointment(row: BackendAppointment): Appointment {
+  const id = String(row.appointmentId);
+  const status: AppointmentStatus = row.status === 'SCHEDULED' || row.status === 'RESCHEDULED'
+    ? 'BOOKED'
+    : row.status === 'COMPLETED'
+      ? 'CHECKED_IN'
+      : (row.status as AppointmentStatus);
+  const specialty = { specialty_id: '', name: 'Chuyên khoa' };
+  const room = {
+    clinic_room_id: String(row.clinicId),
+    name: row.clinicName,
+    room_number: String(row.clinicId),
+    floor: '',
+    specialty,
+  };
+  return {
+    appointment_id: id,
+    appointment_code: row.ticketCode,
+    status,
+    slot_time: row.appointmentAt,
+    clinic_id: String(row.clinicId),
+    shift_id: String(row.shiftId),
+    patient: { patient_id: String(row.patientId), full_name: row.patientName },
+    doctor: {
+      staff_id: String(row.doctorId),
+      full_name: row.doctorName,
+      specialty,
+    },
+    facility: { facility_id: String(row.clinicId), name: row.clinicName },
+    clinic_room: room,
+    e_ticket: {
+      qr_code: row.ticketCode,
+      ticket_url: `/appointments/${id}`,
+    },
+    summary_attached: row.attachedSummaryId != null,
+    created_at: row.appointmentAt,
+  };
+}
+
 // GET /availability
 export function getAvailability(q: AvailabilityQuery) {
+  if (!useMockAppointments()) {
+    const params = new URLSearchParams({ date: q.date });
+    if (q.doctor_id) params.set('doctorId', q.doctor_id);
+    if (q.specialty_id) params.set('specialtyId', q.specialty_id);
+    if (q.facility_id) params.set('facilityId', q.facility_id);
+    return appointmentRequest<BackendAvailabilitySlot[]>('availability?' + params)
+      .then((rows) => {
+        const grouped = new Map<string, AvailabilityItem>();
+        for (const row of rows) {
+          const key = `${row.doctorId}:${row.clinicId}`;
+          let item = grouped.get(key);
+          if (!item) {
+            const specialty = { specialty_id: String(q.specialty_id ?? ''), name: 'Chuyên khoa' };
+            item = {
+              doctor: { staff_id: String(row.doctorId), full_name: row.doctorName, specialty },
+              facility: { facility_id: String(q.facility_id ?? row.clinicId), name: row.clinicName },
+              clinic_room: {
+                clinic_room_id: String(row.clinicId),
+                name: row.clinicName,
+                room_number: String(row.clinicId),
+                floor: '',
+                specialty,
+              },
+              slots: [],
+            };
+            grouped.set(key, item);
+          }
+          item.slots.push({
+            slot_time: row.startsAt,
+            available: row.remainingSlots > 0,
+            shift_id: String(row.shiftId),
+          });
+        }
+        return {
+          status: 'success',
+          message: 'OK',
+          data: { items: [...grouped.values()] },
+        } as ApiSuccess<{ items: AvailabilityItem[] }>;
+      });
+  }
   if (!q.date || !/^\d{4}-\d{2}-\d{2}$/.test(q.date)) {
     return failAsync(400, 'VALIDATION_ERROR', 'Thiếu hoặc sai định dạng ngày', [{ field: 'date', issue: q.date ? 'INVALID_FORMAT' : 'MISSING_REQUIRED' }]);
   }
@@ -2162,6 +2363,24 @@ export function getAvailability(q: AvailabilityQuery) {
 
 // POST /appointments (header Idempotency-Key bắt buộc)
 export function createAppointment(body: AppointmentCreate, idempotencyKey: string) {
+  if (!useMockAppointments()) {
+    return appointmentRequest<BackendAppointment>('appointments', {
+      method: 'POST',
+      headers: { 'Idempotency-Key': idempotencyKey },
+      body: JSON.stringify({
+        doctorId: Number(body.doctor_id),
+        clinicId: Number(body.clinic_id),
+        shiftId: Number(body.shift_id),
+        appointmentAt: body.slot_time,
+        summaryId: body.summary_id ? Number(body.summary_id) : null,
+        consentToShareSummary: body.consent_to_share_summary ?? false,
+      }),
+    }).then((row) => ({
+      status: 'success',
+      message: 'Appointment booked',
+      data: normalizeAppointment(row),
+    }));
+  }
   if (!idempotencyKey) return failAsync(400, 'VALIDATION_ERROR', 'Thiếu Idempotency-Key', [{ field: 'Idempotency-Key', issue: 'MISSING_REQUIRED' }]);
   const replay = db.idempotency.get(idempotencyKey);
   if (replay) return ok(replay, 'Appointment booked');
@@ -2189,6 +2408,23 @@ export function createAppointment(body: AppointmentCreate, idempotencyKey: strin
 
 // GET /appointments
 export function getAppointments(q: AppointmentListQuery = {}) {
+  if (!useMockAppointments()) {
+    return appointmentRequest<BackendAppointment[]>('appointments')
+      .then((rows) => {
+        let items = rows.map(normalizeAppointment);
+        const from = q.from;
+        const to = q.to;
+        if (q.status) items = items.filter((a) => a.status === q.status);
+        if (from) items = items.filter((a) => a.slot_time >= vnToUtc(from, '00:00'));
+        if (to) items = items.filter((a) => a.slot_time <= vnToUtc(to, '23:59'));
+        items = sortBy(items, q.sort, '-slot_time');
+        return {
+          status: 'success',
+          message: 'OK',
+          data: paginate(items, q),
+        } as ApiSuccess<Paged<Appointment>>;
+      });
+  }
   const rows = db.appointments
     .filter((a) => !q.status || a.status === q.status)
     .filter((a) => !q.from || a.slot_time >= vnToUtc(q.from, '00:00'))
@@ -2199,6 +2435,15 @@ export function getAppointments(q: AppointmentListQuery = {}) {
 
 // GET /appointments/{id}
 export function getAppointment(id: string) {
+  if (!useMockAppointments()) {
+    return appointmentRequest<BackendAppointment>('appointments/' + encodeURIComponent(id))
+      .then((row) => {
+        const detail = normalizeAppointment(row) as AppointmentDetail;
+        detail.summary_shared = detail.summary_attached;
+        detail.cancelled_reason = detail.status === 'CANCELLED' ? null : null;
+        return { status: 'success', message: 'OK', data: detail };
+      });
+  }
   const a = db.appointments.find((x) => x.appointment_id === id);
   if (!a) return failAsync(404, 'NOT_FOUND', 'Không tìm thấy lịch hẹn');
   const detail: AppointmentDetail = { ...a, summary_shared: a.summary_attached };
@@ -2208,7 +2453,27 @@ export function getAppointment(id: string) {
 const withinChangeLimit = (slot_time: string) => new Date(slot_time).getTime() - Date.now() < CHANGE_LIMIT_HOURS * 3600000;
 
 // POST /appointments/{id}/reschedule
-export function rescheduleAppointment(id: string, body: { new_slot_time: string; new_doctor_id?: string }) {
+export function rescheduleAppointment(id: string, body: {
+  new_slot_time: string;
+  new_doctor_id?: string;
+  new_clinic_id?: string;
+  new_shift_id?: string;
+}) {
+  if (!useMockAppointments()) {
+    return appointmentRequest<BackendAppointment>(`appointments/${encodeURIComponent(id)}/reschedule`, {
+      method: 'POST',
+      body: JSON.stringify({
+        doctorId: Number(body.new_doctor_id),
+        clinicId: Number(body.new_clinic_id),
+        shiftId: Number(body.new_shift_id),
+        appointmentAt: body.new_slot_time,
+      }),
+    }).then((row) => ({
+      status: 'success',
+      message: 'Appointment rescheduled',
+      data: normalizeAppointment(row),
+    }));
+  }
   const a = db.appointments.find((x) => x.appointment_id === id);
   if (!a) return failAsync(404, 'NOT_FOUND', 'Không tìm thấy lịch hẹn');
   if (!body.new_slot_time) return failAsync(400, 'VALIDATION_ERROR', 'Thiếu khung giờ mới', [{ field: 'new_slot_time', issue: 'MISSING_REQUIRED' }]);
@@ -2228,6 +2493,20 @@ export function rescheduleAppointment(id: string, body: { new_slot_time: string;
 
 // POST /appointments/{id}/cancel
 export function cancelAppointment(id: string, body: { reason?: string } = {}) {
+  if (!useMockAppointments()) {
+    return appointmentRequest<BackendAppointment>(`appointments/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ reason: body.reason?.trim() || 'Người dùng tự hủy' }),
+    }).then((row) => ({
+      status: 'success',
+      message: 'Appointment cancelled',
+      data: {
+        appointment_id: String(row.appointmentId),
+        status: 'CANCELLED',
+        cancelled_at: nowIso(),
+      },
+    }));
+  }
   const a = db.appointments.find((x) => x.appointment_id === id);
   if (!a) return failAsync(404, 'NOT_FOUND', 'Không tìm thấy lịch hẹn');
   if (body.reason && body.reason.length > 500) return failAsync(400, 'VALIDATION_ERROR', 'Lý do quá dài', [{ field: 'reason', issue: 'OUT_OF_RANGE' }]);
@@ -2332,10 +2611,10 @@ export function rememberChatTurn(sessionId: string, userId: string, content: str
 
 /* ---------- Trích xuất triệu chứng bằng luật (giả lập LLM) ---------- */
 const SYMPTOM_RULES: { name: string; re: RegExp; sp: string }[] = [
-  { name: 'Đau bụng', re: /dau bung|dau (vung )?(thuong vi|ha suon|quanh ron)/, sp: 'sp-tieu-hoa' },
-  { name: 'Buồn nôn / nôn', re: /buon non|non oi|\bnon\b/, sp: 'sp-tieu-hoa' },
-  { name: 'Ợ chua, nóng rát thượng vị', re: /o chua|o hoi|nong rat|rat (vung )?thuong vi/, sp: 'sp-tieu-hoa' },
-  { name: 'Tiêu chảy', re: /tieu chay|di ngoai nhieu/, sp: 'sp-tieu-hoa' },
+  { name: 'Đau bụng', re: /dau bung|dau (vung )?(thuong vi|ha suon|quanh ron)/, sp: '1' },
+  { name: 'Buồn nôn / nôn', re: /buon non|non oi|\bnon\b/, sp: '1' },
+  { name: 'Ợ chua, nóng rát thượng vị', re: /o chua|o hoi|nong rat|rat (vung )?thuong vi/, sp: '1' },
+  { name: 'Tiêu chảy', re: /tieu chay|di ngoai nhieu/, sp: '1' },
   { name: 'Đau / tức ngực', re: /dau nguc|tuc nguc|that nguc/, sp: 'sp-tim-mach' },
   { name: 'Hồi hộp, đánh trống ngực', re: /hoi hop|danh trong nguc/, sp: 'sp-tim-mach' },
   { name: 'Khó thở', re: /kho tho|hut hoi/, sp: 'sp-ho-hap' },
@@ -2444,7 +2723,7 @@ function extract(sessionId: string): ExtractedSymptoms {
 }
 
 const KB: Record<string, Citation> = {
-  'sp-tieu-hoa': { doc_id: 'KB-TH-012', version: 'v2', title: '[Tài liệu mẫu] Tiếp cận đau bụng ở người lớn' },
+  '1': { doc_id: 'KB-TH-012', version: 'v2', title: '[Tài liệu mẫu] Tiếp cận đau bụng ở người lớn' },
   'sp-tim-mach': { doc_id: 'KB-TM-004', version: 'v3', title: '[Tài liệu mẫu] Nhận diện đau ngực cấp' },
   'sp-ho-hap': { doc_id: 'KB-HH-007', version: 'v1', title: '[Tài liệu mẫu] Khó thở và ho kéo dài' },
   'sp-than-kinh': { doc_id: 'KB-TK-002', version: 'v1', title: '[Tài liệu mẫu] Đau đầu: dấu hiệu cảnh báo' },

@@ -92,9 +92,13 @@ export default function AppointmentsTab(_props: Props) {
     setActing(true);
     setActionError(null);
     try {
+      const selected = avail?.find((it) => it.doctor.staff_id === newDoctorId);
+      const selectedSlot = selected?.slots.find((s) => s.slot_time === newSlot);
       const res = await api.rescheduleAppointment(detail.appointment_id, {
         new_slot_time: newSlot,
-        ...(newDoctorId !== detail.doctor.staff_id ? { new_doctor_id: newDoctorId } : {}),
+        new_doctor_id: newDoctorId,
+        new_clinic_id: selected?.clinic_room.clinic_room_id,
+        new_shift_id: selectedSlot?.shift_id,
       });
       setActionMsg(`Đã đổi lịch sang ${formatDateTime(res.data.slot_time)} với ${res.data.doctor.full_name}.`);
       setMode(null);
@@ -108,11 +112,11 @@ export default function AppointmentsTab(_props: Props) {
   };
 
   const doCancel = async () => {
-    if (!detail) return;
+    if (!detail || !reason.trim()) return;
     setActing(true);
     setActionError(null);
     try {
-      const res = await api.cancelAppointment(detail.appointment_id, { reason: reason.trim() || undefined });
+      const res = await api.cancelAppointment(detail.appointment_id, { reason: reason.trim() });
       setActionMsg(`Đã hủy lịch lúc ${formatDateTime(res.data.cancelled_at)} (trạng thái ${res.data.status}).`);
       setMode(null);
       setReason('');
@@ -199,7 +203,7 @@ export default function AppointmentsTab(_props: Props) {
 
       <div className="space-y-3">
         {items.map((a) => {
-          const st = APPOINTMENT_STATUS_LABEL[a.status];
+          const st = APPOINTMENT_STATUS_LABEL[a.status] ?? APPOINTMENT_STATUS_LABEL.BOOKED;
           const isOpen = openId === a.appointment_id;
           return (
             <div key={a.appointment_id} className="border border-[#DDF0E1] rounded-xl bg-[#F3FBEF]/40">
@@ -333,12 +337,12 @@ export default function AppointmentsTab(_props: Props) {
                       {mode === 'cancel' && (
                         <div className="p-3 rounded-xl border border-red-200 bg-red-50/40 space-y-2">
                           <label className="text-xs text-slate-700 block">
-                            Lý do hủy (không bắt buộc)
+                            Lý do hủy (bắt buộc)
                             <textarea rows={2} maxLength={500} className={inputCls} value={reason} onChange={(e) => setReason(e.target.value)} />
                           </label>
                           <button
                             type="button"
-                            disabled={acting}
+                            disabled={acting || !reason.trim()}
                             onClick={doCancel}
                             className="text-xs bg-red-600 hover:bg-red-700 disabled:bg-slate-300 text-white px-4 py-2 rounded-lg font-bold"
                           >

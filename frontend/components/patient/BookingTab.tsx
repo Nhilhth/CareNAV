@@ -188,6 +188,9 @@ export default function BookingTab({ facility, setFacility, aiSummary, attachSum
         {
           doctor_id: currentItem.doctor.staff_id,
           slot_time: selSlot,
+          clinic_id: currentItem.clinic_room.clinic_room_id,
+          shift_id: currentItem.slots.find((s) => s.slot_time === selSlot)?.shift_id,
+          consent_to_share_summary: attachSummary && canAttach,
           ...(attachSummary && canAttach && sharedSummary ? { summary_id: sharedSummary.summary_id } : {}),
         },
         idemKey.current,
